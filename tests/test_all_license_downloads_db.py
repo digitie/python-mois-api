@@ -15,6 +15,7 @@ from mois import (
     upsert_place,
 )
 from mois.db import build_place_models, place_master_values
+from tests.utils import with_common_license_columns
 
 
 @dataclass
@@ -159,7 +160,7 @@ def _write_record_progress(progress_path: Path, message: str, record_count: int)
 
 
 def _license_csv(slug: str) -> str:
-    return (
+    return with_common_license_columns(
         "개방자치단체코드,관리번호,인허가일자,폐업일자,영업상태코드,영업상태명,"
         "사업장명,소재지전화번호,도로명전체주소,소재지전체주소,도로명우편번호,"
         "소재지우편번호,데이터갱신시점,최종수정시점,좌표정보(X),좌표정보(Y),병상수\n"

@@ -10,6 +10,7 @@ from mois import list_incremental_openapi_endpoints
 from mois.client import MoisClient
 from mois.exceptions import MoisAuthError, MoisRequestError
 from mois.models import Condition, ConditionOperator, OpenApiKind
+from tests.utils import license_item
 
 
 @dataclass
@@ -42,7 +43,7 @@ async def test_request_builds_condition_params_and_parses_json() -> None:
                 "pageNo": 1,
                 "numOfRows": 100,
                 "totalCount": 1,
-                "items": {"item": [{"MNG_NO": "A1"}]},
+                "items": {"item": [license_item(MNG_NO="A1")]},
             },
         }
     }
@@ -58,7 +59,7 @@ async def test_request_builds_condition_params_and_parses_json() -> None:
         },
     )
     assert response.total_count == 1
-    assert response.items == ({"MNG_NO": "A1"},)
+    assert response.items == (license_item(MNG_NO="A1"),)
     url, kwargs = session.calls[0]
     assert url == "http://apis.data.go.kr/1741000/hospitals/info"
     assert kwargs["params"]["serviceKey"] == "KEY"
@@ -109,14 +110,14 @@ async def test_dynamic_getter_uses_slug_name() -> None:
     payload = {
         "response": {
             "header": {"resultCode": "00"},
-            "body": {"items": {"item": {"MNG_NO": "A1"}}},
+            "body": {"items": {"item": license_item(MNG_NO="A1")}},
         }
     }
     session = FakeSession(
         FakeResponse(payload=payload, headers={"Content-Type": "application/json"})
     )
     client = MoisClient("KEY", session=session)
-    assert (await client.get_hospitals()) == [{"MNG_NO": "A1"}]
+    assert (await client.get_hospitals()) == [license_item(MNG_NO="A1")]
 
 
 async def test_incremental_update_helper_uses_dat_updt_pnt_by_default() -> None:
@@ -235,18 +236,22 @@ async def test_history_at_helper_builds_base_date_and_org_code_conditions() -> N
 
 
 async def test_xml_response_parsing() -> None:
-    xml = """<?xml version="1.0" encoding="UTF-8"?>
+    expected = license_item(MNG_NO="A1", BPLC_NM="병원")
+    item_xml = "".join(
+        f"<{key}>{value}</{key}>" if value else f"<{key}/>" for key, value in expected.items()
+    )
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <response>
   <header><resultCode>00</resultCode><resultMsg>NORMAL</resultMsg></header>
   <body>
     <pageNo>1</pageNo><numOfRows>100</numOfRows><totalCount>1</totalCount>
-    <items><item><MNG_NO>A1</MNG_NO><BPLC_NM>병원</BPLC_NM></item></items>
+    <items><item>{item_xml}</item></items>
   </body>
 </response>"""
     session = FakeSession(FakeResponse(text=xml, headers={"Content-Type": "application/xml"}))
     client = MoisClient("KEY", session=session)
     response = await client.request("hospitals")
-    assert response.items == ({"MNG_NO": "A1", "BPLC_NM": "병원"},)
+    assert response.items == ({key: value or None for key, value in expected.items()},)
     assert response.total_count == 1
 
 

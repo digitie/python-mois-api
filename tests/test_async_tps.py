@@ -21,6 +21,7 @@ from mois import (
 from mois._file_io import run_file_io
 from mois._http import AsyncHttpxTransport
 from mois.exceptions import MoisError
+from tests.utils import license_item
 
 
 class CountingBucket(AsyncTokenBucket):
@@ -38,7 +39,7 @@ def envelope(value: str = "0010") -> dict:
         "response": {
             "header": {"resultCode": "00"},
             "body": {
-                "items": {"item": [{"MNG_NO": value}]},
+                "items": {"item": [license_item(MNG_NO=value)]},
                 "totalCount": 1,
             },
         }

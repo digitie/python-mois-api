@@ -16,6 +16,12 @@ from ._http import (
     resolve_transport,
 )
 from ._ratelimit import AsyncTokenBucket
+from ._schema import (
+    OPENAPI_VERIFIED,
+    SchemaDriftMode,
+    check_openapi_items,
+    validate_schema_drift_mode,
+)
 from .catalogs import get_openapi_service
 from .convert import KST
 from .debug import DebugRun, error_to_dict, jsonable, redact_secret, redact_sensitive
@@ -40,7 +46,10 @@ class MoisClient:
         session: Any | None = None,
         transport: Any | None = None,
         base_url: str | None = None,
+        schema_drift: SchemaDriftMode = "raise",
     ) -> None:
+        # 응답 키 이름이 바뀌면 기본은 MoisSchemaDriftError로 실패한다. "warn"은 경고 로그만 남긴다.
+        self.schema_drift: SchemaDriftMode = validate_schema_drift_mode(schema_drift)
         resolved_key = _resolve_service_key(service_key, api_key)
         if not resolved_key:
             raise MoisRequestError("service_key is required")
@@ -129,7 +138,16 @@ class MoisClient:
             context=f"{slug}/{kind_value}",
         )
         try:
-            return parse_openapi_response(response, page_no=page_no, num_of_rows=num_of_rows)
+            parsed = parse_openapi_response(response, page_no=page_no, num_of_rows=num_of_rows)
+            # 실응답으로 확인한 것은 병원 info뿐이다(다른 업종·history는 키 미승인 403) — 나머지는
+            # 미검증이라 경고만 낸다.
+            check_openapi_items(
+                f"{slug}/{kind_value}",
+                parsed.items,
+                mode=getattr(self, "schema_drift", "raise"),
+                verified=(slug, kind_value) in OPENAPI_VERIFIED,
+            )
+            return parsed
         except MoisError as exc:
             exc.args = tuple(
                 _mask_request(value, self.service_key, request_params) for value in exc.args

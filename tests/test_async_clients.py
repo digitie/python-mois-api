@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from mois import LocalDataFileClient, MoisClient
+from tests.utils import license_item, with_common_license_columns
 
 
 @dataclass
@@ -57,7 +58,7 @@ class FakeAsyncFileTransport:
         self.closed = True
 
 
-CSV_TEXT = (
+CSV_TEXT = with_common_license_columns(
     "개방자치단체코드,관리번호,인허가일자,영업상태명,사업장명,"
     "데이터갱신시점,좌표정보(X),좌표정보(Y),병상수\n"
     "3000000,PHMA1,2025-02-28,영업/정상,포레스트병원,2026-04-30 22:30:12,"
@@ -73,7 +74,7 @@ async def test_async_mois_client_uses_aio_context_and_dynamic_helpers() -> None:
                 "pageNo": 1,
                 "numOfRows": 100,
                 "totalCount": 1,
-                "items": {"item": [{"MNG_NO": "A1"}]},
+                "items": {"item": [license_item(MNG_NO="A1")]},
             },
         }
     }
@@ -88,7 +89,9 @@ async def test_async_mois_client_uses_aio_context_and_dynamic_helpers() -> None:
                 conditions={"DAT_UPDT_PNT": ("GTE", "20260301000000")},
             )
             assert response.total_count == 1
-            assert await client.get_updated_hospitals("20260505") == [{"MNG_NO": "A1"}]
+            assert await client.get_updated_hospitals("20260505") == [
+                license_item(MNG_NO="A1")
+            ]
 
     (await run())
 

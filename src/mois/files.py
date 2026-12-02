@@ -8,7 +8,8 @@ import io
 import os
 import tempfile
 import zipfile
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
+from datetime import date, datetime
 from pathlib import Path
 from typing import IO, Any, cast
 from urllib.parse import urlencode
@@ -24,8 +25,18 @@ from ._http import (
     resolve_transport,
 )
 from ._ratelimit import AsyncTokenBucket
+from ._schema import (
+    LIFE_CONVENIENCE_NAME_HEADERS,
+    SOURCE_FIELDS_BY_KIND,
+    UNVERIFIED_FILE_SLUGS,
+    VALUE_FIELDS,
+    SchemaDriftMode,
+    ValueFormatTracker,
+    check_fields,
+    validate_schema_drift_mode,
+)
 from .catalogs import get_file_download
-from .convert import convert_value, field_for_header
+from .convert import convert_value, field_for_header, is_known_header
 from .exceptions import MoisParseError, MoisRequestError
 from .models import Coordinate, LocalDataRecord
 from .rustfs import EffectiveRustfsConfig, RustfsClient
@@ -49,7 +60,11 @@ class LocalDataFileClient:
         transport: Any | None = None,
         base_url: str = DEFAULT_FILE_BASE_URL,
         validate_download_count: bool = True,
+        schema_drift: SchemaDriftMode = "raise",
     ) -> None:
+        # CSV 헤더 이름이 바뀌면 기본은 MoisSchemaDriftError로 실패한다.
+        # "warn"은 경고 로그만 남긴다.
+        self.schema_drift: SchemaDriftMode = validate_schema_drift_mode(schema_drift)
         self.timeout = timeout
         self.transport = resolve_transport(
             transport,
@@ -120,6 +135,7 @@ class LocalDataFileClient:
             content,
             slug=slug,
             encoding=encoding,
+            schema_drift=self._schema_drift_mode,
         )
 
     async def iter(
@@ -135,7 +151,12 @@ class LocalDataFileClient:
             binary_output = cast(IO[bytes], output)
             await self._download_to_file(slug, binary_output, org_code=org_code)
             binary_output.seek(0)
-            records = iter_records_from_binary(binary_output, slug=slug, encoding=encoding)
+            records = iter_records_from_binary(
+                binary_output,
+                slug=slug,
+                encoding=encoding,
+                schema_drift=self._schema_drift_mode,
+            )
             while True:
                 record = await run_file_io(_next_record_or_done, records)
                 if record is _ITERATION_DONE:
@@ -156,6 +177,7 @@ class LocalDataFileClient:
             path,
             slug=slug,
             encoding=encoding,
+            schema_drift=self._schema_drift_mode,
         )
 
     async def iter_file(
@@ -168,7 +190,12 @@ class LocalDataFileClient:
         """이미 받은 CSV 파일을 비동기로 한 행씩 순회합니다."""
 
         with Path(path).open("rb") as source:
-            records = iter_records_from_binary(source, slug=slug, encoding=encoding)
+            records = iter_records_from_binary(
+                source,
+                slug=slug,
+                encoding=encoding,
+                schema_drift=self._schema_drift_mode,
+            )
             while True:
                 record = await run_file_io(_next_record_or_done, records)
                 if record is _ITERATION_DONE:
@@ -238,6 +265,11 @@ class LocalDataFileClient:
             return downloader
         raise AttributeError(name)
 
+    @property
+    def _schema_drift_mode(self) -> SchemaDriftMode:
+        mode: SchemaDriftMode = getattr(self, "schema_drift", "raise")
+        return mode
+
     def _absolute(self, path_or_url: str) -> str:
         if path_or_url.startswith(("http://", "https://")):
             return path_or_url
@@ -298,10 +330,13 @@ def load_records_from_bytes(
     *,
     slug: str | None = None,
     encoding: str | None = None,
+    schema_drift: SchemaDriftMode = "raise",
 ) -> list[LocalDataRecord]:
     """CSV bytes를 정규화된 객체 목록으로 변환합니다."""
 
-    return list(iter_records_from_bytes(content, slug=slug, encoding=encoding))
+    return list(
+        iter_records_from_bytes(content, slug=slug, encoding=encoding, schema_drift=schema_drift)
+    )
 
 
 def _load_records_from_path(
@@ -309,9 +344,14 @@ def _load_records_from_path(
     *,
     slug: str | None = None,
     encoding: str | None = None,
+    schema_drift: SchemaDriftMode = "raise",
 ) -> list[LocalDataRecord]:
     with Path(path).open("rb") as source:
-        return list(iter_records_from_binary(source, slug=slug, encoding=encoding))
+        return list(
+            iter_records_from_binary(
+                source, slug=slug, encoding=encoding, schema_drift=schema_drift
+            )
+        )
 
 
 def _next_record_or_done(records: Iterator[LocalDataRecord]) -> LocalDataRecord | object:
@@ -331,6 +371,7 @@ def iter_records_from_bytes(
     *,
     slug: str | None = None,
     encoding: str | None = None,
+    schema_drift: SchemaDriftMode = "raise",
 ) -> Iterator[LocalDataRecord]:
     """CSV bytes를 정규화된 객체로 한 행씩 변환합니다."""
 
@@ -338,7 +379,9 @@ def iter_records_from_bytes(
     selected_encoding = _choose_csv_encoding(csv_bytes, encoding)
     stream = io.TextIOWrapper(io.BytesIO(csv_bytes), encoding=selected_encoding)
     try:
-        yield from _iter_records_from_reader(csv.DictReader(stream), slug=slug)
+        yield from _iter_records_from_reader(
+            csv.DictReader(stream), slug=slug, schema_drift=schema_drift
+        )
     except UnicodeDecodeError as exc:
         raise MoisParseError("CSV 인코딩을 해석할 수 없습니다") from exc
 
@@ -348,6 +391,7 @@ def iter_records_from_binary(
     *,
     slug: str | None = None,
     encoding: str | None = None,
+    schema_drift: SchemaDriftMode = "raise",
 ) -> Iterator[LocalDataRecord]:
     """seek 가능한 binary CSV/ZIP 스트림을 정규화된 객체로 순회합니다."""
 
@@ -366,44 +410,77 @@ def iter_records_from_binary(
                     csv_file,
                     slug=slug,
                     encoding=selected_encoding,
+                    schema_drift=schema_drift,
                 )
         return
 
     source.seek(0)
     selected_encoding = _peek_csv_encoding(source, encoding)
-    yield from _iter_records_from_binary_reader(source, slug=slug, encoding=selected_encoding)
+    yield from _iter_records_from_binary_reader(
+        source, slug=slug, encoding=selected_encoding, schema_drift=schema_drift
+    )
 
 
-def load_records_from_text(text: str, *, slug: str | None = None) -> list[LocalDataRecord]:
+def load_records_from_text(
+    text: str,
+    *,
+    slug: str | None = None,
+    schema_drift: SchemaDriftMode = "raise",
+) -> list[LocalDataRecord]:
     """CSV 문자열을 정규화된 객체 목록으로 변환합니다."""
 
-    return list(iter_records_from_text(text, slug=slug))
+    return list(iter_records_from_text(text, slug=slug, schema_drift=schema_drift))
 
 
-def iter_records_from_text(text: str, *, slug: str | None = None) -> Iterator[LocalDataRecord]:
+def iter_records_from_text(
+    text: str,
+    *,
+    slug: str | None = None,
+    schema_drift: SchemaDriftMode = "raise",
+) -> Iterator[LocalDataRecord]:
     """CSV 문자열을 정규화된 객체로 한 행씩 변환합니다."""
 
-    yield from _iter_records_from_reader(csv.DictReader(io.StringIO(text)), slug=slug)
+    yield from _iter_records_from_reader(
+        csv.DictReader(io.StringIO(text)), slug=slug, schema_drift=schema_drift
+    )
 
 
 def _iter_records_from_reader(
     reader: csv.DictReader[str],
     *,
     slug: str | None = None,
+    schema_drift: SchemaDriftMode = "raise",
 ) -> Iterator[LocalDataRecord]:
     if not reader.fieldnames:
         raise MoisParseError("CSV 헤더가 없습니다")
     spec = get_file_download(slug) if slug else None
+    tracker: ValueFormatTracker | None = None
+    name_field: str | None = None
+    if spec is not None:
+        _check_header_drift(spec.slug, spec.kind, reader.fieldnames, schema_drift)
+        tracker = ValueFormatTracker(
+            source=f"localdata {spec.slug}",
+            mode=schema_drift,
+            verified=spec.slug not in UNVERIFIED_FILE_SLUGS,
+        )
+        name_header = LIFE_CONVENIENCE_NAME_HEADERS.get(spec.slug)
+        name_field = field_for_header(name_header) if name_header else None
     for row in reader:
         raw = {str(key): value or "" for key, value in row.items() if key is not None}
         data: dict[str, Any] = {}
         for header, raw_value in raw.items():
             field = field_for_header(header)
-            data[field] = convert_value(field, header, raw_value)
+            value = convert_value(field, header, raw_value)
+            data[field] = value
+            if tracker is not None and value is not None and field in VALUE_FIELDS:
+                tracker.observe(field, header, _value_has_kind(value, VALUE_FIELDS[field]))
         try:
             coordinates = _coordinates_from_data(data)
         except (ValueError, ProjError):
             coordinates = None
+        if tracker is not None and _has_katec_numbers(data):
+            # 좌표 숫자는 읽혔는데 좌표계 변환이 모든 행에서 실패하면 좌표 형식 변경이다.
+            tracker.observe("coordinates", "좌표정보(X)/좌표정보(Y)", coordinates is not None)
         if coordinates is not None:
             data["WGS84_LON"] = coordinates.lon
             data["WGS84_LAT"] = coordinates.lat
@@ -414,7 +491,11 @@ def _iter_records_from_reader(
             data=data,
             raw=raw,
             coordinates=coordinates,
+            business_name=_text_or_none(data.get(name_field)) if name_field else None,
         )
+    if tracker is not None:
+        # 끝까지 읽은 파일에서만 판정한다(중간에 멈춘 소비자는 판정 근거가 부족하다).
+        tracker.finish()
 
 
 def _iter_records_from_binary_reader(
@@ -422,12 +503,68 @@ def _iter_records_from_binary_reader(
     *,
     slug: str | None = None,
     encoding: str,
+    schema_drift: SchemaDriftMode = "raise",
 ) -> Iterator[LocalDataRecord]:
     stream = io.TextIOWrapper(source, encoding=encoding, newline="")
     try:
-        yield from _iter_records_from_reader(csv.DictReader(stream), slug=slug)
+        yield from _iter_records_from_reader(
+            csv.DictReader(stream), slug=slug, schema_drift=schema_drift
+        )
     except UnicodeDecodeError as exc:
         raise MoisParseError("CSV 인코딩을 해석할 수 없습니다") from exc
+
+
+def _value_has_kind(value: object, kind: str) -> bool:
+    if kind == "date":
+        return isinstance(value, date) and not isinstance(value, datetime)
+    if kind == "datetime":
+        return isinstance(value, datetime)
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _has_katec_numbers(data: Mapping[str, Any]) -> bool:
+    return all(
+        isinstance(data.get(name), (int, float)) and not isinstance(data.get(name), bool)
+        for name in ("CRD_INFO_X", "CRD_INFO_Y")
+    )
+
+
+def _text_or_none(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _check_header_drift(
+    slug: str,
+    kind: str,
+    headers: Iterable[str],
+    mode: SchemaDriftMode,
+) -> None:
+    """CSV 헤더(= 모든 행의 키 집합)에서 업종 공통 필드가 통째로 사라졌는지 검사합니다.
+
+    slug를 모르면(`slug=None`) 업종 종류를 알 수 없어 검사하지 않습니다. 생활편의 데이터셋 중
+    장소 이름 열이 있는 것은 그 열도 ``place_name`` 필드로 검사합니다.
+    """
+
+    base = SOURCE_FIELDS_BY_KIND.get(str(kind))
+    if base is None:
+        return
+    expected = dict(base)
+    name_header = LIFE_CONVENIENCE_NAME_HEADERS.get(slug)
+    if name_header is not None:
+        expected["place_name"] = (field_for_header(name_header),)
+    originals = [str(header).strip().removeprefix("\ufeff") for header in headers if header]
+    check_fields(
+        f"localdata {slug}",
+        (field_for_header(header) for header in originals),
+        expected,
+        mode=mode,
+        # 처음 보는 키 = 라이브러리가 응답변수명으로 옮기지 못한 헤더.
+        original_keys=[header for header in originals if not is_known_header(header)],
+        verified=slug not in UNVERIFIED_FILE_SLUGS,
+    )
 
 
 def _coordinates_from_data(data: dict[str, Any]) -> Coordinate | None:

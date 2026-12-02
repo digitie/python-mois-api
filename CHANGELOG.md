@@ -4,6 +4,28 @@
 
 ## [Unreleased]
 
+- 원천 형식 변경 감지(2026-12-02): localdata CSV 헤더와 OpenAPI `info` 페이지 키에서 모델이 쓰는
+  공통 필드(인허가 15개, 생활편의 5개 — 실측 헤더 207종 기준)가 통째로 사라지면 `MoisSchemaDriftError`
+  (`MoisParseError` 하위)로 실패한다. 값이 빈 것·일부 행만 빠진 것·새 열 추가는 실패가 아니다.
+  `LocalDataFileClient`/`MoisClient`/`load_records_from_*`/`iter_records_from_*`에
+  `schema_drift="raise"|"warn"` 추가(기본 `"raise"`).
+- 생활편의 12종의 `소재지도로명주소`·`소재지지번주소`·`WGS84위도`·`WGS84경도` 헤더를
+  `ROAD_NM_ADDR`·`LOTNO_ADDR`·`WGS84_LAT`·`WGS84_LON`으로 매핑한다. 지금까지는 매핑되지 않아
+  `PlaceRecord`의 주소·좌표가 모든 행에서 `None`이었다.
+- 생활편의 장소 이름 열(`화장실명`·`낚시터명`·`자전거보관소명`·`설치장소명`·`업소명`·`공사장명`·민방위
+  `시설명`)을 `business_name`/`PlaceRecord.place_name`으로 읽고, 민방위 대피시설 `위도(EPSG4326)`/
+  `경도(EPSG4326)`와 모범음식점 `소재지주소`를 좌표·지번 주소로 매핑한다.
+- 값 형식 변경 감지: 날짜·시점·좌표 열이 있는데 값이 있는 모든 행에서 변환에 실패하면(파일 끝에서
+  판정) `MoisSchemaDriftError`. 한두 행만 틀린 것은 원문 텍스트로 남긴다.
+- 검증/미검증: `publishers`(실측 실패)와 OpenAPI `history`(403)는 미검증이라 `MoisSchemaDriftWarning`
+  경고만 낸다(메시지 `[미검증]`, `unverified_fields`). 승격 절차는 `src/mois/_schema.py` 머리말.
+  모든 형식 변경을 logger `mois`에 매번 WARNING으로 남긴다.
+- 리뷰 반영: 값 있는 행이 20개 미만인 파일(작은 `org_code` 파일)의 값 형식 변경은 경고만 낸다. 선언한 필드가
+  하나도 없으면(헤더 없는 파일일 수 있음) 처음 보는 키 이름 대신 개수만 싣는다. OpenAPI는 실측한 병원
+  `info`만 검증이고 나머지 업종 `info`·모든 `history`는 미검증이다(실측 키는 `tests/fixtures/openapi_keys_20261202.json`).
+- SQLAlchemy 2.1에서 greenlet이 기본 의존성에서 빠져 `import mois`가 실패하므로
+  `SQLAlchemy[asyncio]`로 의존성을 바꿨다.
+
 - MoisClient/LocalDataFileClient/RustfsClient와 외부 지오코딩 검증을 비동기 전용으로 통합. Async 접두사·aio 팩터리·동기 transport 제거.
 - 공통 AsyncTokenBucket의 max_rps/rate_limiter로 요청·재시도·리다이렉트·파일 다운로드·RustFS의 TPS를 제어.
 - sync_localdata_source_db는 AsyncSession을 받는 비동기 함수로 변경. 파일 취소/세션 소유권 및 디버그 키 마스킹 보강.

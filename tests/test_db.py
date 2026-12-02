@@ -30,8 +30,9 @@ from mois import (
 )
 from mois.db import place_master_values
 from mois.files import load_records_from_text
+from tests.utils import with_common_license_columns
 
-CSV_TEXT = (
+CSV_TEXT = with_common_license_columns(
     "개방자치단체코드,관리번호,인허가일자,폐업일자,영업상태코드,영업상태명,사업장명,"
     "소재지전화번호,도로명전체주소,소재지전체주소,도로명우편번호,소재지우편번호,"
     "데이터갱신시점,최종수정시점,좌표정보(X),좌표정보(Y),병상수\n"
@@ -225,7 +226,7 @@ class FakeLocalDataFileClient:
 
 
 async def test_sync_localdata_source_db_keeps_open_and_closed_rows_queryable() -> None:
-    text = (
+    text = with_common_license_columns(
         "개방자치단체코드,관리번호,인허가일자,영업상태코드,영업상태명,사업장명,"
         "도로명전체주소,좌표정보(X),좌표정보(Y)\n"
         "3000000,PHMA1,2025-02-28,01,영업/정상,포레스트병원,"

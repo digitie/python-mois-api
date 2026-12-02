@@ -462,7 +462,10 @@ class LocalDataRecord:
         data: dict[str, Any],
         raw: dict[str, str],
         coordinates: Coordinate | None,
+        business_name: str | None = None,
     ) -> LocalDataRecord:
+        """``business_name``은 `BPLC_NM`이 없는 데이터셋(생활편의)의 장소 이름 열 값입니다."""
+
         return cls(
             service_slug=service_slug,
             category=category,
@@ -471,7 +474,7 @@ class LocalDataRecord:
             raw=MappingProxyType(dict(raw)),
             coordinates=coordinates,
             management_number=_str_or_none(data.get("MNG_NO")),
-            business_name=_str_or_none(data.get("BPLC_NM")),
+            business_name=_str_or_none(data.get("BPLC_NM")) or business_name,
             license_date=data.get("LCPMT_YMD") if isinstance(data.get("LCPMT_YMD"), date) else None,
             business_status_code=_str_or_none(data.get("SALS_STTS_CD")),
             business_status_name=_str_or_none(data.get("SALS_STTS_NM")),

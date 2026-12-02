@@ -53,6 +53,7 @@ from .exceptions import (
     MoisParseError,
     MoisRequestError,
     MoisSchemaDriftError,
+    MoisSchemaDriftWarning,
     MoisServerError,
 )
 from .files import (
@@ -137,6 +138,7 @@ __all__ = [
     "MoisRequestError",
     "MoisResponse",
     "MoisSchemaDriftError",
+    "MoisSchemaDriftWarning",
     "MoisServerError",
     "OpenApiEndpoint",
     "OpenApiItem",

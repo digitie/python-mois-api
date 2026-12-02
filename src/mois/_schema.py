@@ -2,22 +2,53 @@
 
 localdata CSV 한글 헤더는 `field_for_header`가 응답변수명으로 바꾸고, 모르는 헤더는
 한글 그대로 남깁니다. 그래서 원천이 헤더 이름을 바꾸면 `data.get("BPLC_NM")`이 오류
-없이 `None`이 되어 모든 행의 사업장명·좌표가 조용히 비어 버립니다. 이 모듈은 파일
-(헤더) 또는 OpenAPI 한 페이지(모든 행의 키 합집합)에서 "모델이 원천에서 온다고 선언한
-필드"가 **하나도 없으면** 형식 변경으로 봅니다. 값이 빈 것은 정상이고, 일부 행에만 키가
-없는 것도 정상입니다.
+없이 `None`이 되어 모든 행의 사업장명·좌표가 조용히 비어 버립니다. 이 모듈은 두 가지를
+봅니다.
 
-필드 표는 2026-12-02 실측 헤더 기준입니다. 인허가 195종 중 194종(출판사 1종은 응답
-지연으로 미확인)과 생활편의 13종의 실제 CSV 헤더, 병원 OpenAPI 응답을 대조했습니다.
+1. **키 사라짐**: 파일(헤더) 또는 OpenAPI 한 페이지(모든 행의 키 합집합)에서 "모델이
+   원천에서 온다고 선언한 필드"가 **하나도 없으면** 형식 변경입니다. 값이 빈 것은 정상이고,
+   일부 행에만 키가 없는 것도 정상입니다. 알려진 alias 밖의 새 키는 메시지에만 싣습니다.
+2. **값 형식 바뀜**: 날짜·시점·좌표 열이 있는데, 값이 있는 행이 1개 이상인 파일에서 **모든**
+   값이 변환에 실패하면(예: 날짜가 `2025.02.28`로 바뀜) 형식 변경입니다. 한두 행만 틀린 것은
+   지금처럼 원문 텍스트로 남깁니다(``VALUE_FIELDS``).
+
+필드 표는 2026-12-02 실측 기준입니다. 인허가 195종 중 194종(출판사 `publishers`는 두 번 모두
+응답 지연)과 생활편의 13종의 실제 CSV 헤더, 병원 OpenAPI `info` 응답을 대조했고, 값 형식은
+같은 파일들의 앞부분 행으로 확인했습니다.
+
+## 검증된 필드와 미검증 필드
+
+- 검증: 실응답으로 키(와 값 형식)를 확인한 필드. 사라지면 ``schema_drift`` 모드(기본
+  ``"raise"``)를 따릅니다.
+- 미검증: 실응답을 받지 못한 경로 — 파일 ``publishers``(``UNVERIFIED_FILE_SLUGS``)와 OpenAPI
+  ``history``(활용 미승인 403). 표가 틀렸을 수 있으므로 사라져도 모드와 무관하게
+  :class:`MoisSchemaDriftWarning` 경고만 냅니다. 검증 필드와 함께 사라지면 예외 메시지에
+  ``[미검증]``으로 실리고 ``unverified_fields``에 듭니다.
+
+미검증을 검증으로 올리는 법:
+
+1. 그 경로에 읽기 전용 호출을 한두 번 해 실제 응답을 뜹니다(키는 출력하지 않습니다). 파일은
+   헤더와 앞부분 행만 받아도 됩니다.
+2. 헤더(값 없이)를 ``tests/fixtures/localdata_headers_<날짜>.json``에, OpenAPI는 키 목록을
+   ``tests/fixtures/openapi_keys_<날짜>.json``에 남깁니다.
+3. ``UNVERIFIED_FILE_SLUGS``에서 slug를 빼거나 ``OPENAPI_VERIFIED_KINDS``에 kind를 넣고, 실측과
+   다른 alias는 실측에 맞춥니다. 업종에 따라 원래 없는 필드는 표에서 빼고 이유를 적습니다.
+4. ``tests/test_schema_drift.py``의 실측 대조 시험이 새 표본을 읽는지 확인합니다.
+
+모든 형식 변경은 ``warnings``(기본 필터는 같은 위치의 반복 경고를 한 번만 보입니다)와 별도로
+logger ``mois``에 매번 WARNING으로 남깁니다(필드·헤더 이름만, 값 없음). 장기 수집기는 이
+logger를 봅니다.
 """
 
 from __future__ import annotations
 
 import logging
+import warnings
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from .exceptions import MoisSchemaDriftError
+from .exceptions import MoisSchemaDriftError, MoisSchemaDriftWarning
 
 SchemaDriftMode = Literal["raise", "warn"]
 """형식 변경을 감지했을 때의 동작. 기본은 ``"raise"``입니다."""
@@ -25,7 +56,7 @@ SchemaDriftMode = Literal["raise", "warn"]
 _MAX_UNKNOWN_KEYS = 10
 _MAX_KEY_LENGTH = 64
 
-_logger = logging.getLogger("mois.schema")
+logger = logging.getLogger("mois")
 
 LICENSE_SOURCE_FIELDS: dict[str, tuple[str, ...]] = {
     "management_number": ("MNG_NO",),
@@ -61,10 +92,50 @@ LIFE_CONVENIENCE_SOURCE_FIELDS: dict[str, tuple[str, ...]] = {
 }
 """생활편의 13종 공통 필드. 이름·주소·좌표 열은 데이터셋마다 달라 공통 검사에서 뺍니다."""
 
+LIFE_CONVENIENCE_NAME_HEADERS: dict[str, str] = {
+    "bicycle_parking_info": "자전거보관소명",
+    "civil_defense_shelter_info": "시설명",
+    "dust_emission_business_info": "공사장명",
+    "excellent_restaurant_info": "업소명",
+    "fishing_spot_info": "낚시터명",
+    "free_wifi_info": "설치장소명",
+    "public_restroom_info": "화장실명",
+}
+"""생활편의 데이터셋별 장소 이름 열(2026-12-02 실측 헤더) → ``business_name``/``place_name``.
+
+`car_wash_info`는 `사업장명`이 이미 `BPLC_NM`으로 매핑됩니다. 장소 이름 열이 없는 데이터셋
+(`cctv_info`·`emergency_call_box_info`·`speed_bump_info`·`protected_tree_info`·
+`household_waste_info` — 관리기관명·설치위치·나무종류·관리구역명만 있음)은 넣지 않습니다.
+이 표의 데이터셋은 이름 열도 형식 변경 검사 대상입니다(``place_name`` 필드).
+"""
+
 SOURCE_FIELDS_BY_KIND: dict[str, dict[str, tuple[str, ...]]] = {
     "license": LICENSE_SOURCE_FIELDS,
     "life_convenience": LIFE_CONVENIENCE_SOURCE_FIELDS,
 }
+
+UNVERIFIED_FILE_SLUGS: frozenset[str] = frozenset({"publishers"})
+"""실측 헤더를 받지 못한 파일 데이터셋(2026-12-02 응답 지연)."""
+
+OPENAPI_VERIFIED_KINDS: frozenset[str] = frozenset({"info"})
+"""실응답으로 키를 확인한 OpenAPI 구분. ``history``는 활용 미승인(403)이라 미검증입니다."""
+
+VALUE_FIELDS: dict[str, str] = {
+    "LCPMT_YMD": "date",
+    "LCPMT_RTRCN_YMD": "date",
+    "CLSBIZ_YMD": "date",
+    "TCBIZ_BGNG_YMD": "date",
+    "TCBIZ_END_YMD": "date",
+    "ROBIZ_YMD": "date",
+    "DSGN_YMD": "date",
+    "DAT_UPDT_PNT": "datetime",
+    "LAST_MDFCN_PNT": "datetime",
+    "CRD_INFO_X": "number",
+    "CRD_INFO_Y": "number",
+    "WGS84_LAT": "number",
+    "WGS84_LON": "number",
+}
+"""모델이 타입으로 쓰는 값 필드 → 기대 형식. 파일의 모든 값이 변환에 실패하면 형식 변경입니다."""
 
 
 def validate_schema_drift_mode(value: str) -> SchemaDriftMode:
@@ -75,6 +146,36 @@ def validate_schema_drift_mode(value: str) -> SchemaDriftMode:
     return value  # type: ignore[return-value]
 
 
+def report_drift(
+    source: str,
+    missing: Mapping[str, tuple[str, ...]],
+    *,
+    unknown: tuple[str, ...] = (),
+    row_count: int | None = None,
+    unverified: tuple[str, ...] = (),
+    mode: SchemaDriftMode = "raise",
+    detail: str | None = None,
+) -> None:
+    """형식 변경을 logger ``mois``에 남기고, 모드·검증 여부에 따라 경고하거나 예외를 냅니다."""
+
+    error = MoisSchemaDriftError(
+        source=source,
+        missing_fields=missing,
+        unknown_keys=unknown,
+        row_count=row_count,
+        unverified_fields=unverified,
+        detail=detail,
+    )
+    message = str(error)
+    # 이름만 담긴 같은 메시지를 매번 남긴다(warnings 기본 필터는 반복을 한 번만 보인다).
+    logger.warning("%s", message)
+    # 미검증 필드만 사라졌으면 표가 틀렸을 수 있으므로 모드와 무관하게 경고만 낸다.
+    if mode == "warn" or len(unverified) == len(missing):
+        warnings.warn(message, MoisSchemaDriftWarning, stacklevel=3)
+        return
+    raise error
+
+
 def check_fields(
     source: str,
     present_fields: Iterable[str],
@@ -83,18 +184,20 @@ def check_fields(
     mode: SchemaDriftMode = "raise",
     original_keys: Iterable[str] | None = None,
     row_count: int | None = None,
+    verified: bool = True,
 ) -> None:
     """응답변수명 집합에서 선언한 필드가 통째로 사라졌는지 검사합니다.
 
     ``original_keys``는 처음 보는 키 목록을 만들 원천 키(CSV 한글 헤더 등)입니다.
+    ``verified=False``면 표 전체가 미검증이라 경고만 냅니다.
     """
 
     present = set(present_fields)
     if not present:
         return
     missing = {
-        field: aliases
-        for field, aliases in expected.items()
+        name: aliases
+        for name, aliases in expected.items()
         if not any(alias in present for alias in aliases)
     }
     if not missing:
@@ -102,16 +205,14 @@ def check_fields(
     known = {alias for aliases in expected.values() for alias in aliases}
     keys = present if original_keys is None else set(original_keys)
     unknown = tuple(sorted(_clip(str(key)) for key in keys if key not in known))
-    error = MoisSchemaDriftError(
-        source=source,
-        missing_fields=missing,
-        unknown_keys=unknown[:_MAX_UNKNOWN_KEYS],
+    report_drift(
+        source,
+        missing,
+        unknown=unknown[:_MAX_UNKNOWN_KEYS],
         row_count=row_count,
+        unverified=tuple(missing) if not verified else (),
+        mode=mode,
     )
-    if mode == "warn":
-        _logger.warning("%s", error)
-        return
-    raise error
 
 
 def check_openapi_items(
@@ -119,6 +220,7 @@ def check_openapi_items(
     items: Iterable[Mapping[str, Any]],
     *,
     mode: SchemaDriftMode = "raise",
+    verified: bool = True,
 ) -> None:
     """OpenAPI 한 페이지의 모든 행 키 합집합으로 인허가 공통 필드를 검사합니다.
 
@@ -132,7 +234,49 @@ def check_openapi_items(
         present.update(str(key) for key in item)
     if count == 0:
         return
-    check_fields(source, present, LICENSE_SOURCE_FIELDS, mode=mode, row_count=count)
+    check_fields(
+        source, present, LICENSE_SOURCE_FIELDS, mode=mode, row_count=count, verified=verified
+    )
+
+
+@dataclass
+class ValueFormatTracker:
+    """파일 하나를 읽는 동안 값 필드별 "값 있음/변환 성공" 수를 셉니다.
+
+    파일 끝에서 :meth:`finish`가, 값이 있는 행이 있는데 하나도 변환되지 않은 필드를 형식
+    변경으로 알립니다. 한두 행만 틀린 것은 알리지 않습니다.
+    """
+
+    source: str
+    mode: SchemaDriftMode = "raise"
+    verified: bool = True
+    seen: dict[str, int] = field(default_factory=dict)
+    parsed: dict[str, int] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict)
+
+    def observe(self, name: str, header: str, ok: bool) -> None:
+        self.seen[name] = self.seen.get(name, 0) + 1
+        self.headers.setdefault(name, header)
+        if ok:
+            self.parsed[name] = self.parsed.get(name, 0) + 1
+
+    def finish(self) -> None:
+        failed = {
+            name: (self.headers[name],)
+            for name, count in self.seen.items()
+            if count and not self.parsed.get(name)
+        }
+        if not failed:
+            return
+        kinds = ", ".join(f"{name}={VALUE_FIELDS.get(name, '?')}" for name in failed)
+        report_drift(
+            self.source,
+            failed,
+            row_count=max(self.seen[name] for name in failed),
+            unverified=tuple(failed) if not self.verified else (),
+            mode=self.mode,
+            detail=f"값이 있는 모든 행에서 형식 변환 실패({kinds})",
+        )
 
 
 def _clip(key: str) -> str:

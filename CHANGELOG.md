@@ -12,6 +12,14 @@
 - 생활편의 12종의 `소재지도로명주소`·`소재지지번주소`·`WGS84위도`·`WGS84경도` 헤더를
   `ROAD_NM_ADDR`·`LOTNO_ADDR`·`WGS84_LAT`·`WGS84_LON`으로 매핑한다. 지금까지는 매핑되지 않아
   `PlaceRecord`의 주소·좌표가 모든 행에서 `None`이었다.
+- 생활편의 장소 이름 열(`화장실명`·`낚시터명`·`자전거보관소명`·`설치장소명`·`업소명`·`공사장명`·민방위
+  `시설명`)을 `business_name`/`PlaceRecord.place_name`으로 읽고, 민방위 대피시설 `위도(EPSG4326)`/
+  `경도(EPSG4326)`와 모범음식점 `소재지주소`를 좌표·지번 주소로 매핑한다.
+- 값 형식 변경 감지: 날짜·시점·좌표 열이 있는데 값이 있는 모든 행에서 변환에 실패하면(파일 끝에서
+  판정) `MoisSchemaDriftError`. 한두 행만 틀린 것은 원문 텍스트로 남긴다.
+- 검증/미검증: `publishers`(실측 실패)와 OpenAPI `history`(403)는 미검증이라 `MoisSchemaDriftWarning`
+  경고만 낸다(메시지 `[미검증]`, `unverified_fields`). 승격 절차는 `src/mois/_schema.py` 머리말.
+  모든 형식 변경을 logger `mois`에 매번 WARNING으로 남긴다.
 - SQLAlchemy 2.1에서 greenlet이 기본 의존성에서 빠져 `import mois`가 실패하므로
   `SQLAlchemy[asyncio]`로 의존성을 바꿨다.
 

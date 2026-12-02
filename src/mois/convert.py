@@ -26,6 +26,12 @@ HEADER_ALIASES: dict[str, str] = {
     "소재지지번주소": "LOTNO_ADDR",
     "WGS84위도": "WGS84_LAT",
     "WGS84경도": "WGS84_LON",
+    # 민방위 대피시설의 WGS84 좌표 열. 명세 표 매핑(LAT_EPSG4326/LOT_EPST4326)은 PlaceRecord
+    # 좌표로 쓰이지 않아 WGS84_LAT/LON으로 옮긴다. 원문은 `raw`에 그대로 남는다.
+    "위도(EPSG4326)": "WGS84_LAT",
+    "경도(EPSG4326)": "WGS84_LON",
+    # 모범음식점: `도로명주소`와 따로 오는 지번 쪽 소재지 주소.
+    "소재지주소": "LOTNO_ADDR",
 }
 
 
@@ -162,7 +168,7 @@ def _is_datetime_field(field: str, header: str) -> bool:
 
 
 def _is_numeric_field(field: str, header: str) -> bool:
-    if field in {"CRD_INFO_X", "CRD_INFO_Y"}:
+    if field in {"CRD_INFO_X", "CRD_INFO_Y", "WGS84_LAT", "WGS84_LON"}:
         return True
     if field in NUMBER_FIELDS:
         return True

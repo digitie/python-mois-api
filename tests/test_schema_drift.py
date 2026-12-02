@@ -14,12 +14,17 @@ from mois import (
     MoisClient,
     MoisParseError,
     MoisSchemaDriftError,
+    MoisSchemaDriftWarning,
     list_file_downloads,
     record_to_place_record,
 )
-from mois._schema import SOURCE_FIELDS_BY_KIND, check_fields
-from mois.convert import field_for_header
-from mois.files import load_records_from_text
+from mois._schema import (
+    LIFE_CONVENIENCE_NAME_HEADERS,
+    SOURCE_FIELDS_BY_KIND,
+    check_fields,
+    report_drift,
+)
+from mois.files import _check_header_drift, load_records_from_text
 
 LICENSE_HEADER = (
     "개방자치단체코드,관리번호,인허가일자,영업상태명,영업상태코드,상세영업상태명,"
@@ -63,16 +68,90 @@ def test_road_address_alias_is_accepted_and_blank_values_are_fine() -> None:
     assert record_to_place_record(records[0]).road_address is None
 
 
-def test_warn_mode_logs_and_keeps_loading(caplog: pytest.LogCaptureFixture) -> None:
+def test_warn_mode_warns_logs_and_keeps_loading(caplog: pytest.LogCaptureFixture) -> None:
     header = LICENSE_HEADER.replace("좌표정보(X)", "X좌표")
 
-    with caplog.at_level(logging.WARNING, logger="mois.schema"):
+    with caplog.at_level(logging.WARNING, logger="mois"), pytest.warns(MoisSchemaDriftWarning):
         records = load_records_from_text(
             f"{header}\n{LICENSE_ROW}\n", slug="hospitals", schema_drift="warn"
         )
 
     assert records[0].coordinates is None
     assert "X좌표" in caplog.text
+
+
+def test_raise_mode_also_logs_every_time(caplog: pytest.LogCaptureFixture) -> None:
+    header = LICENSE_HEADER.replace("사업장명", "사업장명칭")
+
+    with caplog.at_level(logging.WARNING, logger="mois"):
+        for _ in range(2):
+            with pytest.raises(MoisSchemaDriftError) as captured:
+                load_records_from_text(f"{header}\n{LICENSE_ROW}\n", slug="hospitals")
+
+    assert captured.value.retryable is False
+    assert caplog.text.count("사업장명칭") == 2
+    assert "포레스트병원" not in caplog.text
+
+
+def test_unverified_publishers_file_only_warns() -> None:
+    header = LICENSE_HEADER.replace("사업장명", "출판사명")
+
+    with pytest.warns(MoisSchemaDriftWarning, match=r"business_name\(BPLC_NM\)\[미검증\]"):
+        records = load_records_from_text(f"{header}\n{LICENSE_ROW}\n", slug="publishers")
+
+    assert records[0].business_name is None
+
+
+# ── 값 형식 변경: 값이 있는 모든 행에서 변환 실패 ─────────────────────────────
+
+
+def test_all_rows_with_unparseable_date_raise_drift() -> None:
+    row = LICENSE_ROW.replace("2025-02-28", "2025.02.28")
+
+    with pytest.raises(MoisSchemaDriftError) as captured:
+        load_records_from_text(f"{LICENSE_HEADER}\n{row}\n{row}\n", slug="hospitals")
+
+    error = captured.value
+    assert error.missing_fields == {"LCPMT_YMD": ("인허가일자",)}
+    assert "LCPMT_YMD=date" in str(error)
+    assert "2025.02.28" not in str(error)
+
+
+def test_single_bad_date_row_is_kept_as_text() -> None:
+    bad = LICENSE_ROW.replace("2025-02-28", "2025.02.28")
+
+    records = load_records_from_text(
+        f"{LICENSE_HEADER}\n{LICENSE_ROW}\n{bad}\n", slug="hospitals"
+    )
+
+    assert records[1].license_date is None
+    assert records[1].data["LCPMT_YMD"] == "2025.02.28"
+
+
+def test_blank_date_values_are_not_format_drift() -> None:
+    row = LICENSE_ROW.replace("2025-02-28", "")
+
+    assert load_records_from_text(f"{LICENSE_HEADER}\n{row}\n", slug="hospitals")
+
+
+def test_all_rows_with_unparseable_coordinates_raise_drift() -> None:
+    row = LICENSE_ROW.replace("199642.716240024,452606.614384676", "199642 E,452606 N")
+
+    with pytest.raises(MoisSchemaDriftError) as captured:
+        load_records_from_text(f"{LICENSE_HEADER}\n{row}\n", slug="hospitals")
+
+    assert set(captured.value.missing_fields) == {"CRD_INFO_X", "CRD_INFO_Y"}
+
+
+def test_value_drift_warn_mode_returns_records() -> None:
+    row = LICENSE_ROW.replace("2025-02-28", "2025.02.28")
+
+    with pytest.warns(MoisSchemaDriftWarning, match="LCPMT_YMD"):
+        records = load_records_from_text(
+            f"{LICENSE_HEADER}\n{row}\n", slug="hospitals", schema_drift="warn"
+        )
+
+    assert records[0].license_date is None
 
 
 def test_unknown_slug_is_not_checked() -> None:
@@ -91,13 +170,66 @@ def test_life_convenience_address_and_wgs84_headers_are_mapped() -> None:
 
     place = record_to_place_record(load_records_from_text(text, slug="public_restroom_info")[0])
 
+    assert place.place_name == "공원화장실"
     assert place.road_address == "서울 종로구 1"
     assert place.lot_address == "서울 종로구 1-1"
     assert (place.lat, place.lon) == (37.57, 126.98)
 
 
+def _life_convenience_row(slug: str, values: dict[str, str]) -> str:
+    """실측 헤더 그대로 한 행짜리 CSV를 만든다(지정하지 않은 열은 빈 값)."""
+
+    header = _observed_headers()[slug]
+    common = {
+        "개방자치단체코드": "3000000",
+        "관리번호": "M1",
+        "데이터갱신구분": "U",
+        "데이터갱신시점": "2026-04-30 22:30:12",
+        "최종수정시점": "2026-04-30 22:30:12",
+    }
+    common.update(values)
+    return ",".join(header) + "\n" + ",".join(common.get(item, "") for item in header) + "\n"
+
+
+@pytest.mark.parametrize(
+    ("slug", "name_header"), sorted(LIFE_CONVENIENCE_NAME_HEADERS.items())
+)
+def test_life_convenience_name_column_becomes_place_name(slug: str, name_header: str) -> None:
+    assert name_header in _observed_headers()[slug]
+
+    record = load_records_from_text(
+        _life_convenience_row(slug, {name_header: "이름있는장소"}), slug=slug
+    )[0]
+
+    assert record.business_name == "이름있는장소"
+    assert record_to_place_record(record).place_name == "이름있는장소"
+
+
+def test_life_convenience_renamed_name_column_raises_drift() -> None:
+    text = _life_convenience_row("fishing_spot_info", {}).replace("낚시터명", "낚시터이름", 1)
+
+    with pytest.raises(MoisSchemaDriftError) as captured:
+        load_records_from_text(text, slug="fishing_spot_info")
+
+    assert captured.value.missing_fields == {"place_name": ("낚시터명",)}
+    assert "낚시터이름" in captured.value.unknown_keys
+
+
+def test_civil_defense_wgs84_columns_become_coordinates() -> None:
+    text = _life_convenience_row(
+        "civil_defense_shelter_info",
+        {"시설명": "대피소", "위도(EPSG4326)": "37.5665", "경도(EPSG4326)": "126.978"},
+    )
+
+    record = load_records_from_text(text, slug="civil_defense_shelter_info")[0]
+    place = record_to_place_record(record)
+
+    assert place.place_name == "대피소"
+    assert (place.lat, place.lon) == (37.5665, 126.978)
+
+
 def test_life_convenience_missing_common_field_raises_drift() -> None:
-    text = "개방자치단체코드,관리번호,데이터갱신구분,데이터갱신시점\n3000000,T1,U,2026\n"
+    text = "개방자치단체코드,관리번호,화장실명,데이터갱신구분,데이터갱신시점\n3000000,T1,a,U,2026\n"
 
     with pytest.raises(MoisSchemaDriftError) as captured:
         load_records_from_text(text, slug="public_restroom_info")
@@ -131,11 +263,8 @@ def test_declared_fields_match_observed_localdata_headers(download: Any) -> None
     """실측 헤더로 표가 지금 원천과 맞는지(이미 어긋난 곳이 없는지) 확인한다."""
 
     header = _observed_headers()[download.slug]
-    check_fields(
-        download.slug,
-        (field_for_header(item) for item in header),
-        SOURCE_FIELDS_BY_KIND[str(download.kind)],
-    )
+    _check_header_drift(download.slug, str(download.kind), header, "raise")
+    assert SOURCE_FIELDS_BY_KIND[str(download.kind)]
 
 
 @dataclass
@@ -192,12 +321,28 @@ async def test_openapi_full_and_empty_pages_pass() -> None:
     assert (await MoisClient("k", session=_Session([])).request("hospitals")).items == ()
 
 
-async def test_openapi_history_is_not_checked_yet() -> None:
+async def test_openapi_history_is_unverified_and_only_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     client = MoisClient("k", session=_Session([{"MNG_NO": "A1"}]))
 
-    response = await client.request("hospitals", kind="history")
+    with (
+        caplog.at_level(logging.WARNING, logger="mois"),
+        pytest.warns(MoisSchemaDriftWarning, match=r"\[미검증\]"),
+    ):
+        response = await client.request("hospitals", kind="history")
 
     assert response.items == ({"MNG_NO": "A1"},)
+    assert "hospitals/history" in caplog.text
+
+
+def test_verified_and_unverified_together_raise_with_marks() -> None:
+    with pytest.raises(MoisSchemaDriftError) as captured:
+        report_drift("x", {"a": ("A",), "b": ("B",)}, unverified=("b",))
+
+    assert captured.value.unverified_fields == ("b",)
+    assert "b(B)[미검증]" in str(captured.value)
+    assert "a(A)[미검증]" not in str(captured.value)
 
 
 def test_invalid_mode_is_rejected() -> None:

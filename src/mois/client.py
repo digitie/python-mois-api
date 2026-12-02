@@ -16,7 +16,12 @@ from ._http import (
     resolve_transport,
 )
 from ._ratelimit import AsyncTokenBucket
-from ._schema import SchemaDriftMode, check_openapi_items, validate_schema_drift_mode
+from ._schema import (
+    OPENAPI_VERIFIED_KINDS,
+    SchemaDriftMode,
+    check_openapi_items,
+    validate_schema_drift_mode,
+)
 from .catalogs import get_openapi_service
 from .convert import KST
 from .debug import DebugRun, error_to_dict, jsonable, redact_secret, redact_sensitive
@@ -134,13 +139,13 @@ class MoisClient:
         )
         try:
             parsed = parse_openapi_response(response, page_no=page_no, num_of_rows=num_of_rows)
-            if kind_value == OpenApiKind.INFO.value:
-                # history 응답은 실측 표본이 없어(키 미승인) 아직 검사하지 않는다.
-                check_openapi_items(
-                    f"{slug}/{kind_value}",
-                    parsed.items,
-                    mode=getattr(self, "schema_drift", "raise"),
-                )
+            # history는 활용 미승인(403)으로 실응답을 보지 못해 미검증이다 — 경고만 낸다.
+            check_openapi_items(
+                f"{slug}/{kind_value}",
+                parsed.items,
+                mode=getattr(self, "schema_drift", "raise"),
+                verified=kind_value in OPENAPI_VERIFIED_KINDS,
+            )
             return parsed
         except MoisError as exc:
             exc.args = tuple(

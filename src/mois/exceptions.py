@@ -51,12 +51,17 @@ class MoisSchemaDriftError(MoisParseError):
         row_count: int | None = None,
         unverified_fields: tuple[str, ...] = (),
         detail: str | None = None,
+        unknown_key_count: int | None = None,
     ) -> None:
         missing_text = ", ".join(
             f"{field}({'|'.join(aliases)})" + ("[미검증]" if field in unverified_fields else "")
             for field, aliases in missing_fields.items()
         )
-        unknown_text = ", ".join(unknown_keys) if unknown_keys else "없음"
+        if unknown_key_count is not None:
+            # 선언한 필드가 하나도 없으면 헤더 없는 파일일 수 있어 이름(=값) 대신 개수만 싣는다.
+            unknown_text = f"{unknown_key_count}개(모든 필드가 없어 이름 생략)"
+        else:
+            unknown_text = ", ".join(unknown_keys) if unknown_keys else "없음"
         if detail is not None:
             body = f"{detail}: {missing_text}"
         else:
@@ -66,6 +71,9 @@ class MoisSchemaDriftError(MoisParseError):
         self.source = source
         self.missing_fields = dict(missing_fields)
         self.unknown_keys = tuple(unknown_keys)
+        self.unknown_key_count = (
+            unknown_key_count if unknown_key_count is not None else len(self.unknown_keys)
+        )
         self.row_count = row_count
         self.unverified_fields = tuple(unverified_fields)
 

@@ -48,7 +48,12 @@ localdata 인허가정보 좌표는 WGS84가 아니라 EPSG:5174입니다. `mois
 - 업종에 따라 원래 없는 공통제공항목(`TELNO`·우편번호·폐업/휴업/재개업 일자·소재지면적·업태구분명)은
   검사하지 않습니다. 필드 표는 `mois._schema`에, 근거가 된 2026-12-02 실측 헤더(값 없음)는
   `tests/fixtures/localdata_headers_20261202.json`에 있습니다.
-- **검증/미검증**: 실응답을 받지 못한 경로 — 파일 `publishers`, OpenAPI `history`(403) — 는 미검증이라
+- 값 있는 행이 20개(`VALUE_DRIFT_MIN_ROWS`)보다 적은 파일 — 주로 `org_code`로 받은 작은 지자체 파일 — 에서는
+  "모든 행 변환 실패"여도 근거가 약해 경고만 냅니다.
+- 선언한 필드가 하나도 없으면 헤더 없는 파일일 수 있어(첫 데이터 행이 헤더 자리에 옴) 처음 보는 키의
+  이름 대신 개수만 싣습니다(`unknown_key_count`).
+- **검증/미검증**: 실응답을 받지 못한 경로 — 파일 `publishers`, OpenAPI 중 병원 `info`를 뺀 전부(다른 업종
+  `info`와 모든 `history`는 로컬 키 활용 미승인 403) — 는 미검증이라
   필드가 사라져도 `MoisSchemaDriftWarning` 경고만 냅니다(메시지 `[미검증]`, 예외의 `unverified_fields`).
   승격 절차는 `src/mois/_schema.py` 머리말에 있습니다.
 - 모든 형식 변경은 logger `mois`에 매번 WARNING으로 남습니다(이름만). `warnings` 기본 필터는 같은 위치의

@@ -10,7 +10,8 @@ localdata CSV 한글 헤더는 `field_for_header`가 응답변수명으로 바�
    일부 행에만 키가 없는 것도 정상입니다. 알려진 alias 밖의 새 키는 메시지에만 싣습니다.
 2. **값 형식 바뀜**: 날짜·시점·좌표 열이 있는데, 값이 있는 행이 1개 이상인 파일에서 **모든**
    값이 변환에 실패하면(예: 날짜가 `2025.02.28`로 바뀜) 형식 변경입니다. 한두 행만 틀린 것은
-   지금처럼 원문 텍스트로 남깁니다(``VALUE_FIELDS``).
+   지금처럼 원문 텍스트로 남깁니다(``VALUE_FIELDS``). 값 있는 행이 ``VALUE_DRIFT_MIN_ROWS``(20)
+   보다 적으면 근거가 약해 경고만 냅니다(``org_code``로 받은 작은 지자체 파일).
 
 필드 표는 2026-12-02 실측 기준입니다. 인허가 195종 중 194종(출판사 `publishers`는 두 번 모두
 응답 지연)과 생활편의 13종의 실제 CSV 헤더, 병원 OpenAPI `info` 응답을 대조했고, 값 형식은
@@ -20,8 +21,9 @@ localdata CSV 한글 헤더는 `field_for_header`가 응답변수명으로 바�
 
 - 검증: 실응답으로 키(와 값 형식)를 확인한 필드. 사라지면 ``schema_drift`` 모드(기본
   ``"raise"``)를 따릅니다.
-- 미검증: 실응답을 받지 못한 경로 — 파일 ``publishers``(``UNVERIFIED_FILE_SLUGS``)와 OpenAPI
-  ``history``(활용 미승인 403). 표가 틀렸을 수 있으므로 사라져도 모드와 무관하게
+- 미검증: 실응답을 받지 못한 경로 — 파일 ``publishers``(``UNVERIFIED_FILE_SLUGS``)와, OpenAPI 중
+  병원 ``info``를 뺀 전부(``OPENAPI_VERIFIED`` 밖, 로컬 키 활용 미승인 403). 표가 틀렸을 수
+  있으므로 사라져도 모드와 무관하게
   :class:`MoisSchemaDriftWarning` 경고만 냅니다. 검증 필드와 함께 사라지면 예외 메시지에
   ``[미검증]``으로 실리고 ``unverified_fields``에 듭니다.
 
@@ -31,7 +33,7 @@ localdata CSV 한글 헤더는 `field_for_header`가 응답변수명으로 바�
    헤더와 앞부분 행만 받아도 됩니다.
 2. 헤더(값 없이)를 ``tests/fixtures/localdata_headers_<날짜>.json``에, OpenAPI는 키 목록을
    ``tests/fixtures/openapi_keys_<날짜>.json``에 남깁니다.
-3. ``UNVERIFIED_FILE_SLUGS``에서 slug를 빼거나 ``OPENAPI_VERIFIED_KINDS``에 kind를 넣고, 실측과
+3. ``UNVERIFIED_FILE_SLUGS``에서 slug를 빼거나 ``OPENAPI_VERIFIED``에 (업종, 구분)을 넣고, 실측과
    다른 alias는 실측에 맞춥니다. 업종에 따라 원래 없는 필드는 표에서 빼고 이유를 적습니다.
 4. ``tests/test_schema_drift.py``의 실측 대조 시험이 새 표본을 읽는지 확인합니다.
 
@@ -117,8 +119,17 @@ SOURCE_FIELDS_BY_KIND: dict[str, dict[str, tuple[str, ...]]] = {
 UNVERIFIED_FILE_SLUGS: frozenset[str] = frozenset({"publishers"})
 """실측 헤더를 받지 못한 파일 데이터셋(2026-12-02 응답 지연)."""
 
-OPENAPI_VERIFIED_KINDS: frozenset[str] = frozenset({"info"})
-"""실응답으로 키를 확인한 OpenAPI 구분. ``history``는 활용 미승인(403)이라 미검증입니다."""
+OPENAPI_VERIFIED: frozenset[tuple[str, str]] = frozenset({("hospitals", "info")})
+"""실응답으로 키를 확인한 (업종, 구분). 로컬 키는 병원 ``info``만 승인돼 있어(다른 업종 ``info``와
+모든 ``history``는 403) 나머지는 미검증입니다.
+실측 키는 ``tests/fixtures/openapi_keys_20261202.json``."""
+
+VALUE_DRIFT_MIN_ROWS = 20
+"""값 형식 변경을 예외로 판정하는 최소 "값 있는 행" 수. 이보다 적으면 경고만 냅니다.
+
+``org_code``로 받은 작은 지자체 파일은 날짜·좌표 값이 있는 행이 몇 개뿐일 수 있어, 그 몇 행이
+모두 틀렸다는 것만으로 업종 적재를 멈출 근거가 약합니다. 전국 파일은 수천~수십만 행이라
+영향이 없습니다."""
 
 VALUE_FIELDS: dict[str, str] = {
     "LCPMT_YMD": "date",
@@ -155,6 +166,8 @@ def report_drift(
     unverified: tuple[str, ...] = (),
     mode: SchemaDriftMode = "raise",
     detail: str | None = None,
+    unknown_count: int | None = None,
+    force_warn: bool = False,
 ) -> None:
     """형식 변경을 logger ``mois``에 남기고, 모드·검증 여부에 따라 경고하거나 예외를 냅니다."""
 
@@ -165,12 +178,13 @@ def report_drift(
         row_count=row_count,
         unverified_fields=unverified,
         detail=detail,
+        unknown_key_count=unknown_count,
     )
     message = str(error)
     # 이름만 담긴 같은 메시지를 매번 남긴다(warnings 기본 필터는 반복을 한 번만 보인다).
     logger.warning("%s", message)
     # 미검증 필드만 사라졌으면 표가 틀렸을 수 있으므로 모드와 무관하게 경고만 낸다.
-    if mode == "warn" or len(unverified) == len(missing):
+    if mode == "warn" or force_warn or len(unverified) == len(missing):
         warnings.warn(message, MoisSchemaDriftWarning, stacklevel=3)
         return
     raise error
@@ -205,10 +219,14 @@ def check_fields(
     known = {alias for aliases in expected.values() for alias in aliases}
     keys = present if original_keys is None else set(original_keys)
     unknown = tuple(sorted(_clip(str(key)) for key in keys if key not in known))
+    # 선언한 필드가 하나도 없으면 헤더 없는 파일일 수 있다(첫 데이터 행이 헤더 자리에 온다).
+    # 그때는 처음 보는 키 이름(=값일 수 있음) 대신 개수만 싣는다.
+    all_missing = len(missing) == len(expected)
     report_drift(
         source,
         missing,
-        unknown=unknown[:_MAX_UNKNOWN_KEYS],
+        unknown=() if all_missing else unknown[:_MAX_UNKNOWN_KEYS],
+        unknown_count=len(unknown) if all_missing else None,
         row_count=row_count,
         unverified=tuple(missing) if not verified else (),
         mode=mode,
@@ -268,15 +286,28 @@ class ValueFormatTracker:
         }
         if not failed:
             return
-        kinds = ", ".join(f"{name}={VALUE_FIELDS.get(name, '?')}" for name in failed)
-        report_drift(
-            self.source,
-            failed,
-            row_count=max(self.seen[name] for name in failed),
-            unverified=tuple(failed) if not self.verified else (),
-            mode=self.mode,
-            detail=f"값이 있는 모든 행에서 형식 변환 실패({kinds})",
-        )
+        # 값 있는 행이 적은 필드는 근거가 약해 경고만, 충분한 필드는 모드를 따른다.
+        thin = {
+            name: aliases
+            for name, aliases in failed.items()
+            if self.seen[name] < VALUE_DRIFT_MIN_ROWS
+        }
+        solid = {name: aliases for name, aliases in failed.items() if name not in thin}
+        for group, force_warn in ((thin, True), (solid, False)):
+            if not group:
+                continue
+            kinds = ", ".join(f"{name}={VALUE_FIELDS.get(name, '?')}" for name in group)
+            rows = max(self.seen[name] for name in group)
+            note = f"; 값 있는 행 {rows}개 < {VALUE_DRIFT_MIN_ROWS}라 경고만" if force_warn else ""
+            report_drift(
+                self.source,
+                group,
+                row_count=rows,
+                unverified=tuple(group) if not self.verified else (),
+                mode=self.mode,
+                detail=f"값이 있는 모든 행에서 형식 변환 실패({kinds}){note}",
+                force_warn=force_warn,
+            )
 
 
 def _clip(key: str) -> str:

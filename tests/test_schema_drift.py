@@ -105,11 +105,15 @@ def test_unverified_publishers_file_only_warns() -> None:
 # ── 값 형식 변경: 값이 있는 모든 행에서 변환 실패 ─────────────────────────────
 
 
+def _rows(row: str, count: int) -> str:
+    return LICENSE_HEADER + "\n" + "".join(f"{row}\n" for _ in range(count))
+
+
 def test_all_rows_with_unparseable_date_raise_drift() -> None:
     row = LICENSE_ROW.replace("2025-02-28", "2025.02.28")
 
     with pytest.raises(MoisSchemaDriftError) as captured:
-        load_records_from_text(f"{LICENSE_HEADER}\n{row}\n{row}\n", slug="hospitals")
+        load_records_from_text(_rows(row, 20), slug="hospitals")
 
     error = captured.value
     assert error.missing_fields == {"LCPMT_YMD": ("인허가일자",)}
@@ -138,9 +142,20 @@ def test_all_rows_with_unparseable_coordinates_raise_drift() -> None:
     row = LICENSE_ROW.replace("199642.716240024,452606.614384676", "199642 E,452606 N")
 
     with pytest.raises(MoisSchemaDriftError) as captured:
-        load_records_from_text(f"{LICENSE_HEADER}\n{row}\n", slug="hospitals")
+        load_records_from_text(_rows(row, 20), slug="hospitals")
 
     assert set(captured.value.missing_fields) == {"CRD_INFO_X", "CRD_INFO_Y"}
+
+
+@pytest.mark.parametrize("count", [1, 19])
+def test_thin_file_value_drift_only_warns(count: int) -> None:
+    # org_code로 받은 작은 지자체 파일: 값 있는 행이 20개 미만이면 근거가 약해 경고만.
+    row = LICENSE_ROW.replace("2025-02-28", "2025.02.28")
+
+    with pytest.warns(MoisSchemaDriftWarning, match="< 20"):
+        records = load_records_from_text(_rows(row, count), slug="hospitals")
+
+    assert len(records) == count
 
 
 def test_value_drift_warn_mode_returns_records() -> None:
@@ -241,11 +256,28 @@ def test_unknown_keys_are_bounded() -> None:
     with pytest.raises(MoisSchemaDriftError) as captured:
         check_fields(
             "x",
-            [f"K{index:02d}" for index in range(30)] + ["X" * 200],
-            {"a": ("A",)},
+            ["A"] + [f"K{index:02d}" for index in range(30)] + ["X" * 200],
+            {"a": ("A",), "b": ("B",)},
         )
     assert len(captured.value.unknown_keys) == 10
     assert all(len(key) <= 64 for key in captured.value.unknown_keys)
+
+
+def test_headerless_csv_does_not_leak_first_row_values(caplog: pytest.LogCaptureFixture) -> None:
+    # 헤더 없이 데이터부터 오면 첫 행 값이 헤더 자리에 들어온다 — 이름 대신 개수만 싣는다.
+    text = LICENSE_ROW + "\n" + LICENSE_ROW + "\n"
+
+    with (
+        caplog.at_level(logging.WARNING, logger="mois"),
+        pytest.raises(MoisSchemaDriftError) as captured,
+    ):
+        load_records_from_text(text, slug="hospitals")
+
+    assert captured.value.unknown_keys == ()
+    assert captured.value.unknown_key_count == len(set(LICENSE_ROW.split(",")))
+    for value in ("포레스트병원", "PHMA1", "서울 종로구 1"):
+        assert value not in str(captured.value)
+        assert value not in caplog.text
 
 
 def _observed_headers() -> dict[str, list[str]]:
@@ -348,3 +380,19 @@ def test_verified_and_unverified_together_raise_with_marks() -> None:
 def test_invalid_mode_is_rejected() -> None:
     with pytest.raises(ValueError, match="schema_drift"):
         MoisClient("k", schema_drift="ignore")  # type: ignore[arg-type]
+
+
+async def test_openapi_info_for_unsampled_slug_is_unverified() -> None:
+    item = dict(_OPENAPI_ITEM)
+    item["BPLC_NAME"] = item.pop("BPLC_NM")
+    client = MoisClient("k", session=_Session([item]))
+
+    with pytest.warns(MoisSchemaDriftWarning, match=r"\[미검증\]"):
+        await client.request("general_restaurants")
+
+
+def test_recorded_hospitals_openapi_keys_cover_declared_fields() -> None:
+    path = Path(__file__).parent / "fixtures" / "openapi_keys_20261202.json"
+    keys = json.loads(path.read_text(encoding="utf-8"))["info"]["hospitals"]
+
+    check_fields("hospitals/info", keys, SOURCE_FIELDS_BY_KIND["license"])

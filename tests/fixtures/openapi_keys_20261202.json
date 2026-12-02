@@ -1,0 +1,39 @@
+{
+ "_note": "2026-12-02 실측 data.go.kr 인허가 OpenAPI 응답의 행 키 합집합(값 없음). 같은 키로 다른 업종 info·history는 403(활용 미승인).",
+ "info": {
+  "hospitals": [
+   "BPLC_NM",
+   "BZSTAT_SE_NM",
+   "CLSBIZ_YMD",
+   "CRD_INFO_X",
+   "CRD_INFO_Y",
+   "DAT_UPDT_PNT",
+   "DAT_UPDT_SE",
+   "DTL_SALS_STTS_CD",
+   "DTL_SALS_STTS_NM",
+   "GFA",
+   "HCWKR_CNT",
+   "HSPTLZRM_CNT",
+   "LAST_MDFCN_PNT",
+   "LCPMT_RTRCN_YMD",
+   "LCPMT_YMD",
+   "LCTN_AREA",
+   "LCTN_ZIP",
+   "LOTNO_ADDR",
+   "MDEXM_SBJCT_CN",
+   "MDEXM_SBJCT_CN_NM",
+   "MDLCR_INST_BTP_NM",
+   "MNATH",
+   "MNG_NO",
+   "OPN_ATMY_GRP_CD",
+   "ROAD_NM_ADDR",
+   "ROAD_NM_ZIP",
+   "SALS_STTS_CD",
+   "SALS_STTS_NM",
+   "SCKBD_CNT",
+   "TCBIZ_BGNG_YMD",
+   "TCBIZ_END_YMD",
+   "TELNO"
+  ]
+ }
+}

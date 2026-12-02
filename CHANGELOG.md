@@ -20,6 +20,9 @@
 - 검증/미검증: `publishers`(실측 실패)와 OpenAPI `history`(403)는 미검증이라 `MoisSchemaDriftWarning`
   경고만 낸다(메시지 `[미검증]`, `unverified_fields`). 승격 절차는 `src/mois/_schema.py` 머리말.
   모든 형식 변경을 logger `mois`에 매번 WARNING으로 남긴다.
+- 리뷰 반영: 값 있는 행이 20개 미만인 파일(작은 `org_code` 파일)의 값 형식 변경은 경고만 낸다. 선언한 필드가
+  하나도 없으면(헤더 없는 파일일 수 있음) 처음 보는 키 이름 대신 개수만 싣는다. OpenAPI는 실측한 병원
+  `info`만 검증이고 나머지 업종 `info`·모든 `history`는 미검증이다(실측 키는 `tests/fixtures/openapi_keys_20261202.json`).
 - SQLAlchemy 2.1에서 greenlet이 기본 의존성에서 빠져 `import mois`가 실패하므로
   `SQLAlchemy[asyncio]`로 의존성을 바꿨다.
 

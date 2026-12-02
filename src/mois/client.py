@@ -17,7 +17,7 @@ from ._http import (
 )
 from ._ratelimit import AsyncTokenBucket
 from ._schema import (
-    OPENAPI_VERIFIED_KINDS,
+    OPENAPI_VERIFIED,
     SchemaDriftMode,
     check_openapi_items,
     validate_schema_drift_mode,
@@ -139,12 +139,13 @@ class MoisClient:
         )
         try:
             parsed = parse_openapi_response(response, page_no=page_no, num_of_rows=num_of_rows)
-            # history는 활용 미승인(403)으로 실응답을 보지 못해 미검증이다 — 경고만 낸다.
+            # 실응답으로 확인한 것은 병원 info뿐이다(다른 업종·history는 키 미승인 403) — 나머지는
+            # 미검증이라 경고만 낸다.
             check_openapi_items(
                 f"{slug}/{kind_value}",
                 parsed.items,
                 mode=getattr(self, "schema_drift", "raise"),
-                verified=kind_value in OPENAPI_VERIFIED_KINDS,
+                verified=(slug, kind_value) in OPENAPI_VERIFIED,
             )
             return parsed
         except MoisError as exc:

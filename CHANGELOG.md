@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+- 원천 형식 변경 감지(2026-12-02): localdata CSV 헤더와 OpenAPI `info` 페이지 키에서 모델이 쓰는
+  공통 필드(인허가 15개, 생활편의 5개 — 실측 헤더 207종 기준)가 통째로 사라지면 `MoisSchemaDriftError`
+  (`MoisParseError` 하위)로 실패한다. 값이 빈 것·일부 행만 빠진 것·새 열 추가는 실패가 아니다.
+  `LocalDataFileClient`/`MoisClient`/`load_records_from_*`/`iter_records_from_*`에
+  `schema_drift="raise"|"warn"` 추가(기본 `"raise"`).
+- 생활편의 12종의 `소재지도로명주소`·`소재지지번주소`·`WGS84위도`·`WGS84경도` 헤더를
+  `ROAD_NM_ADDR`·`LOTNO_ADDR`·`WGS84_LAT`·`WGS84_LON`으로 매핑한다. 지금까지는 매핑되지 않아
+  `PlaceRecord`의 주소·좌표가 모든 행에서 `None`이었다.
+- SQLAlchemy 2.1에서 greenlet이 기본 의존성에서 빠져 `import mois`가 실패하므로
+  `SQLAlchemy[asyncio]`로 의존성을 바꿨다.
+
 - MoisClient/LocalDataFileClient/RustfsClient와 외부 지오코딩 검증을 비동기 전용으로 통합. Async 접두사·aio 팩터리·동기 transport 제거.
 - 공통 AsyncTokenBucket의 max_rps/rate_limiter로 요청·재시도·리다이렉트·파일 다운로드·RustFS의 TPS를 제어.
 - sync_localdata_source_db는 AsyncSession을 받는 비동기 함수로 변경. 파일 취소/세션 소유권 및 디버그 키 마스킹 보강.

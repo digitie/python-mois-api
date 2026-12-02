@@ -17,8 +17,9 @@ from mois.files import (
     load_records_from_bytes,
     load_records_from_text,
 )
+from tests.utils import with_common_license_columns
 
-CSV_TEXT = (
+CSV_TEXT = with_common_license_columns(
     "개방자치단체코드,관리번호,인허가일자,영업상태명,사업장명,"
     "데이터갱신시점,좌표정보(X),좌표정보(Y),병상수\n"
     "3000000,PHMA1,2025-02-28,영업/정상,포레스트병원,2026-04-30 22:30:12,"
@@ -50,7 +51,7 @@ def test_load_records_from_text_converts_common_python_types() -> None:
 
 
 def test_local_data_record_detects_closed_status() -> None:
-    text = (
+    text = with_common_license_columns(
         "관리번호,인허가일자,영업상태코드,영업상태명,사업장명\nPHMA2,2020-01-01,03,폐업,닫은병원\n"
     )
     record = load_records_from_text(text, slug="hospitals")[0]

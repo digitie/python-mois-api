@@ -28,7 +28,8 @@ dependencies = [
   "httpx>=0.28",
   "pydantic>=2.7",
   "pyproj>=3.6",
-  "SQLAlchemy>=2.0",
+  # SQLAlchemy 2.1부터 greenlet이 기본 의존성에서 빠져 asyncio 확장(`import mois`)이 깨진다.
+  "SQLAlchemy[asyncio]>=2.0",
   "aiosqlite>=0.20",
 ]
 

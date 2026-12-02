@@ -32,3 +32,19 @@ localdata 인허가정보 좌표는 WGS84가 아니라 EPSG:5174입니다. `mois
 ## 응답 필드가 문서와 다릅니다
 
 붙임3은 기존 LOCALDATA 그룹별 항목과 신규 공공데이터포털 업종별 API 항목의 매핑 참고자료입니다. 업종별로 제공 여부가 다를 수 있으므로 특정 업종에서 필드가 없을 수 있습니다. 전체 매핑은 `docs/response-fields.md`와 `list_response_fields(include_deleted=True)`로 확인합니다.
+
+## MoisSchemaDriftError가 납니다
+
+원천 헤더(파일) 또는 응답 키(OpenAPI `info`)에서 라이브러리가 모델에 쓰는 필드가 **통째로** 사라지면
+`MoisSchemaDriftError`(`MoisParseError` 하위, `result_code="SCHEMA_DRIFT"`)가 납니다. 예전에는
+`field_for_header`가 모르는 헤더를 한글 그대로 남겨 `business_name`·좌표가 모든 행에서 조용히
+`None`이 됐습니다. 오류 메시지의 "없는 필드"는 `모델 필드(응답변수명 alias)`, "처음 보는 키"는
+라이브러리가 응답변수명으로 옮기지 못한 원천 헤더입니다(값은 싣지 않습니다).
+
+- 원천이 헤더 이름만 바꾼 것이면 `mois.convert.HEADER_ALIASES`에 새 이름 → 응답변수명을 추가합니다.
+- 업종에 따라 원래 없는 공통제공항목(`TELNO`·우편번호·폐업/휴업/재개업 일자·소재지면적·업태구분명)은
+  검사하지 않습니다. 필드 표는 `mois._schema`에, 근거가 된 2026-12-02 실측 헤더(값 없음)는
+  `tests/fixtures/localdata_headers_20261202.json`에 있습니다.
+- slug 없이 읽은 CSV(`load_records_from_text(text)`)는 업종 종류를 몰라 검사하지 않습니다.
+- 당장 적재를 멈출 수 없으면 `LocalDataFileClient(schema_drift="warn")`·`MoisClient(schema_drift="warn")`·
+  `load_records_from_*(..., schema_drift="warn")`로 경고 로그만 남길 수 있습니다(기본 `"raise"`).

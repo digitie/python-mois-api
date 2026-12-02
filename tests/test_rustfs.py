@@ -16,8 +16,9 @@ from mois import (
     RustfsClient,
 )
 from mois.rustfs import join_object_key, normalize_object_prefix
+from tests.utils import with_common_license_columns
 
-CSV_TEXT = (
+CSV_TEXT = with_common_license_columns(
     "개방자치단체코드,관리번호,인허가일자,영업상태명,사업장명\n"
     "3000000,PHMA1,2025-02-28,영업/정상,포레스트병원\n"
 )

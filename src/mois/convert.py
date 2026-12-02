@@ -20,6 +20,12 @@ HEADER_ALIASES: dict[str, str] = {
     "좌표정보(Y)": "CRD_INFO_Y",
     "전화번호": "TELNO",
     "총면적": "TOT_AR",
+    # 생활편의 12종의 실측 헤더(2026-12-02). 명세 표에 없어 한글 그대로 남던 열이라
+    # `PlaceRecord`의 도로명·지번 주소와 WGS84 좌표가 모든 행에서 None이었다.
+    "소재지도로명주소": "ROAD_NM_ADDR",
+    "소재지지번주소": "LOTNO_ADDR",
+    "WGS84위도": "WGS84_LAT",
+    "WGS84경도": "WGS84_LON",
 }
 
 
@@ -63,6 +69,12 @@ def field_for_header(header: str) -> str:
     if header in HEADER_FIELD_MAP:
         return str(HEADER_FIELD_MAP[header])
     return _fallback_header_name(header)
+
+
+def is_known_header(header: str) -> bool:
+    """헤더가 명세(응답변수명·로컬 이름) 또는 별칭 표로 매핑되는지 반환합니다."""
+
+    return header in HEADER_ALIASES or header in HEADER_FIELD_MAP
 
 
 def convert_value(field: str, header: str, value: object) -> object:

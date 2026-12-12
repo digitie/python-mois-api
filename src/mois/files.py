@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import IO, Any, cast
 from urllib.parse import urlencode
 
+import httpx
 from pyproj.exceptions import ProjError
 
 from ._file_io import run_file_io
@@ -58,6 +59,7 @@ class LocalDataFileClient:
         rate_limiter: AsyncTokenBucket | None = None,
         session: Any | None = None,
         transport: Any | None = None,
+        http_transport: httpx.AsyncBaseTransport | None = None,
         base_url: str = DEFAULT_FILE_BASE_URL,
         validate_download_count: bool = True,
         schema_drift: SchemaDriftMode = "raise",
@@ -66,6 +68,9 @@ class LocalDataFileClient:
         # "warn"은 경고 로그만 남긴다.
         self.schema_drift: SchemaDriftMode = validate_schema_drift_mode(schema_drift)
         self.timeout = timeout
+        # http_transport: 내부 httpx client가 거칠 httpx transport(호출 로그 래퍼 등). 빌려 쓰므로
+        # aclose()가 닫지 않는다. 연결 한도·TLS 같은 transport 설정은 호출자 몫이다.
+        # transport/session과 함께 주면 ValueError.
         self.transport = resolve_transport(
             transport,
             session,
@@ -73,6 +78,7 @@ class LocalDataFileClient:
             timeout=timeout,
             max_rps=max_rps,
             rate_limiter=rate_limiter,
+            http_transport=http_transport,
         )
         self.rate_limiter = self.transport.rate_limiter
         self._owns_transport = not isinstance(

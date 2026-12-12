@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+- `LocalDataFileClient(http_transport=...)`·`MoisClient(http_transport=...)`(내부
+  `AsyncHttpxTransport`도 같다): 라이브러리가 만드는 httpx client가 거칠 `httpx.AsyncBaseTransport`를
+  주입한다(예: 운영 콘솔 호출 로그 transport 래퍼). landing·검증·다운로드와 redirect 후속 요청이 모두
+  그 transport를 거친다. timeout·redirect·User-Agent는 그대로이고 연결 한도·TLS 같은 transport 수준
+  설정은 호출자 몫이다. **빌려 쓴다** — `aclose()`가 닫지 않는다. `transport`/`session`과 함께 주면
+  `ValueError`. 생략하면 종전과 같다. RustFS 저장 client는 바뀌지 않는다.
 - 원천 형식 변경 감지(2026-12-02): localdata CSV 헤더와 OpenAPI `info` 페이지 키에서 모델이 쓰는
   공통 필드(인허가 15개, 생활편의 5개 — 실측 헤더 207종 기준)가 통째로 사라지면 `MoisSchemaDriftError`
   (`MoisParseError` 하위)로 실패한다. 값이 빈 것·일부 행만 빠진 것·새 열 추가는 실패가 아니다.

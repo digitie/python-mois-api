@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from ._httpx import send_after_token
+from ._httpx import BorrowedAsyncTransport, send_after_token
 from ._ratelimit import AsyncTokenBucket
 from .exceptions import MoisRequestError, MoisServerError
 
@@ -84,13 +84,24 @@ class AsyncHttpxTransport:
         max_rps: float = 5.0,
         rate_limiter: AsyncTokenBucket | None = None,
         client: Any | None = None,
+        http_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        """``http_transport``: 직접 만드는 httpx client가 거칠 transport(호출 로그 래퍼 등).
+
+        빌려 쓰므로 닫지 않는다. timeout·redirect·User-Agent는 그대로이고, 연결 한도·TLS 같은
+        transport 수준 설정은 호출자 몫이다. ``client``와 함께 주면 ``ValueError``.
+        """
+        if client is not None and http_transport is not None:
+            raise ValueError("pass only one of client or http_transport")
         if client is not None and not inspect.iscoroutinefunction(client.get):
             raise TypeError("session.get must be async")
         self.timeout = timeout
         self.retries = max(0, retries)
         self.rate_limiter = rate_limiter if rate_limiter is not None else AsyncTokenBucket(max_rps)
         self._client = client
+        self._http_transport = (
+            BorrowedAsyncTransport(http_transport) if http_transport is not None else None
+        )
         self._owns_client = client is None
         self.closed = False
 
@@ -102,6 +113,7 @@ class AsyncHttpxTransport:
                 headers={"User-Agent": DEFAULT_USER_AGENT},
                 timeout=self.timeout,
                 follow_redirects=True,
+                transport=self._http_transport,
             )
         if isinstance(self._client, httpx.AsyncClient):
             auth = self._client.auth
@@ -167,10 +179,16 @@ def resolve_transport(
     timeout: float,
     max_rps: float,
     rate_limiter: AsyncTokenBucket | None,
+    http_transport: httpx.AsyncBaseTransport | None = None,
 ) -> AsyncHttpxTransport:
-    """주입한 세션은 호출자가 소유하며 transport는 송신 예산을 유지합니다."""
+    """주입한 세션은 호출자가 소유하며 transport는 송신 예산을 유지합니다.
+
+    ``http_transport``는 라이브러리가 만드는 httpx client의 transport만 바꾼다(빌림).
+    """
     if transport is not None and session is not None:
         raise ValueError("pass only one of transport or session")
+    if http_transport is not None and (transport is not None or session is not None):
+        raise ValueError("pass only one of transport, session or http_transport")
     provided = transport if transport is not None else session
     if isinstance(provided, AsyncHttpxTransport):
         if rate_limiter is not None and rate_limiter is not provided.rate_limiter:
@@ -182,4 +200,5 @@ def resolve_transport(
         max_rps=max_rps,
         rate_limiter=rate_limiter,
         client=provided,
+        http_transport=http_transport,
     )

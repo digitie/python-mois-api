@@ -9,6 +9,8 @@ from datetime import date, datetime
 from types import TracebackType
 from typing import Any
 
+import httpx
+
 from ._http import (
     HTTP_CLIENT_ERROR,
     AsyncHttpxTransport,
@@ -45,6 +47,7 @@ class MoisClient:
         rate_limiter: AsyncTokenBucket | None = None,
         session: Any | None = None,
         transport: Any | None = None,
+        http_transport: httpx.AsyncBaseTransport | None = None,
         base_url: str | None = None,
         schema_drift: SchemaDriftMode = "raise",
     ) -> None:
@@ -55,6 +58,9 @@ class MoisClient:
             raise MoisRequestError("service_key is required")
         self.service_key = resolved_key
         self.timeout = timeout
+        # http_transport: 내부 httpx client가 거칠 httpx transport(호출 로그 래퍼 등). 빌려 쓰므로
+        # aclose()가 닫지 않는다. 연결 한도·TLS 같은 transport 설정은 호출자 몫이다.
+        # transport/session과 함께 주면 ValueError.
         self.transport = resolve_transport(
             transport,
             session,
@@ -62,6 +68,7 @@ class MoisClient:
             timeout=timeout,
             max_rps=max_rps,
             rate_limiter=rate_limiter,
+            http_transport=http_transport,
         )
         self.rate_limiter = self.transport.rate_limiter
         self._owns_transport = not isinstance(

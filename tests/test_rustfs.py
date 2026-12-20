@@ -103,7 +103,7 @@ async def test_sync_rustfs_client_put_file_success(tmp_path: Path) -> None:
     )
 
     test_file = tmp_path / "file.csv"
-    test_file.write_text(CSV_TEXT)
+    test_file.write_text(CSV_TEXT, encoding="utf-8")
 
     client = RustfsClient(config)
     etag = (await client.put_file("prefix/hospitals/file.csv", test_file))
@@ -136,7 +136,7 @@ async def test_async_rustfs_client_put_file_success(tmp_path: Path) -> None:
     )
 
     test_file = tmp_path / "file.csv"
-    test_file.write_text(CSV_TEXT)
+    test_file.write_text(CSV_TEXT, encoding="utf-8")
 
     client = RustfsClient(config)
     etag = await client.put_file("prefix/hospitals/file.csv", test_file)

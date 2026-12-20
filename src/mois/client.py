@@ -288,6 +288,8 @@ class MoisClient:
     ) -> AsyncIterator[Mapping[str, Any]]:
         """페이지를 넘기며 모든 item을 비동기로 순회합니다."""
 
+        if max_pages is not None and max_pages <= 0:
+            return
         page_no = 1
         seen = 0
         previous_items: tuple[Mapping[str, Any], ...] | None = None
@@ -599,8 +601,16 @@ def _condition_params(conditions: Mapping[str, Any] | Iterable[Condition] | None
     if isinstance(conditions, Mapping):
         params: dict[str, Any] = {}
         for field, value in conditions.items():
+            if not isinstance(field, str) or not field.strip() or "]" in field or "::" in field:
+                raise MoisRequestError(f"유효하지 않은 조건 필드명입니다: {field!r}")
             if isinstance(value, tuple) and len(value) == 2:
-                operator, actual_value = value
+                raw_operator, actual_value = value
+                try:
+                    operator = ConditionOperator(raw_operator)
+                except ValueError as exc:
+                    raise MoisRequestError(
+                        f"지원하지 않는 조건 연산자입니다: {raw_operator!r}"
+                    ) from exc
             else:
                 operator, actual_value = ConditionOperator.EQ, value
             params[f"cond[{field}::{operator!s}]"] = actual_value

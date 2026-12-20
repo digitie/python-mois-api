@@ -31,6 +31,7 @@ dependencies = [
   # SQLAlchemy 2.1부터 greenlet이 기본 의존성에서 빠져 asyncio 확장(`import mois`)이 깨진다.
   "SQLAlchemy[asyncio]>=2.0",
   "aiosqlite>=0.20",
+  "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]

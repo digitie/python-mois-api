@@ -224,6 +224,7 @@ class PlaceRecord(BaseModel):
         record: LocalDataRecord,
         *,
         domain_category: str | None = None,
+        service_slug: str | None = None,
     ) -> PlaceRecord:
         """`LocalDataRecord`에서 공통 검색/연계 필드를 추출합니다."""
 
@@ -232,8 +233,9 @@ class PlaceRecord(BaseModel):
         title = record.title
         name = _text(data, "BPLC_NM") or record.business_name
         coords = record.coordinates
+        resolved_slug = (service_slug or record.service_slug or "").strip() or "unknown"
         return cls(
-            service_slug=record.service_slug or "",
+            service_slug=resolved_slug,
             mng_no=_record_management_key(record),
             category=category,
             title=title,

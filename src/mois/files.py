@@ -38,9 +38,9 @@ from ._schema import (
 )
 from .catalogs import get_file_download
 from .convert import convert_value, field_for_header, is_known_header
-from .exceptions import MoisParseError, MoisRequestError
+from .exceptions import MoisCatalogError, MoisParseError, MoisRequestError
 from .models import Coordinate, LocalDataRecord
-from .rustfs import EffectiveRustfsConfig, RustfsClient
+from .rustfs import EffectiveRustfsConfig, RustfsClient, join_object_key
 
 DEFAULT_FILE_BASE_URL = "https://file.localdata.go.kr"
 _ITERATION_DONE = object()
@@ -122,8 +122,15 @@ class LocalDataFileClient:
 
         path = Path(output_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("wb") as output:
-            await self._download_to_file(slug, output, org_code=org_code)
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                await self._download_to_file(slug, output, org_code=org_code)
+            os.replace(tmp_path, path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
         return path
 
     async def load(
@@ -227,7 +234,7 @@ class LocalDataFileClient:
             )
 
         filename = Path(output_path).name
-        key = object_key or cfg.object_key(slug, filename)
+        key = join_object_key(object_key) if object_key else cfg.object_key(slug, filename)
 
         async with RustfsClient(cfg, rate_limiter=self.rate_limiter) as client:
             await client.put_file(key, Path(output_path))
@@ -239,6 +246,10 @@ class LocalDataFileClient:
 
         if name.startswith("download_") and name.endswith("_to_rustfs"):
             slug = name[len("download_") : -len("_to_rustfs")]
+            try:
+                get_file_download(slug)
+            except MoisCatalogError as exc:
+                raise AttributeError(name) from exc
 
             async def downloader_to_rustfs(
                 output_path: str | os.PathLike[str], **kwargs: Any
@@ -249,6 +260,10 @@ class LocalDataFileClient:
 
         if name.startswith("iter_"):
             slug = name[len("iter_") :]
+            try:
+                get_file_download(slug)
+            except MoisCatalogError as exc:
+                raise AttributeError(name) from exc
 
             async def iterator(**kwargs: Any) -> AsyncIterator[LocalDataRecord]:
                 async for record in self.iter(slug, **kwargs):
@@ -257,6 +272,10 @@ class LocalDataFileClient:
             return iterator
         if name.startswith("load_"):
             slug = name[5:]
+            try:
+                get_file_download(slug)
+            except MoisCatalogError as exc:
+                raise AttributeError(name) from exc
 
             async def loader(**kwargs: Any) -> list[LocalDataRecord]:
                 return await self.load(slug, **kwargs)
@@ -264,6 +283,10 @@ class LocalDataFileClient:
             return loader
         if name.startswith("download_"):
             slug = name[len("download_") :]
+            try:
+                get_file_download(slug)
+            except MoisCatalogError as exc:
+                raise AttributeError(name) from exc
 
             async def downloader(output_path: str | os.PathLike[str], **kwargs: Any) -> Path:
                 return await self.download(slug, output_path, **kwargs)
@@ -410,7 +433,13 @@ def iter_records_from_binary(
             ]
             if not candidates:
                 raise MoisParseError("ZIP 파일 안에서 CSV를 찾을 수 없습니다")
-            with archive.open(candidates[0]) as csv_file:
+            info = archive.getinfo(candidates[0])
+            if info.file_size > _MAX_ZIP_MEMBER_BYTES:
+                raise MoisParseError("ZIP 안의 CSV가 허용된 최대 크기를 초과합니다")
+            with archive.open(candidates[0]) as raw_csv_file:
+                csv_file = cast(
+                    IO[bytes], _BoundedBinaryReader(raw_csv_file, _MAX_ZIP_MEMBER_BYTES)
+                )
                 selected_encoding = _peek_csv_encoding(csv_file, encoding)
                 yield from _iter_records_from_binary_reader(
                     csv_file,
@@ -596,6 +625,51 @@ def _first_csv_bytes(content: bytes) -> bytes:
         if info.file_size > _MAX_ZIP_MEMBER_BYTES:
             raise MoisParseError("ZIP 안의 CSV가 허용된 최대 크기를 초과합니다")
         return archive.read(candidates[0])
+
+
+class _BoundedBinaryReader:
+    """ZIP 스트리밍 해제 시 최대 바이트 수를 강제하는 읽기 래퍼."""
+
+    def __init__(self, stream: IO[bytes], max_bytes: int) -> None:
+        self._stream = stream
+        self._max_bytes = max_bytes
+        self._bytes_read = 0
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self._stream.read(size)
+        if chunk:
+            self._bytes_read += len(chunk)
+            if self._bytes_read > self._max_bytes:
+                raise MoisParseError("ZIP 안의 CSV가 허용된 최대 크기를 초과합니다")
+        return chunk
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        pos = self._stream.seek(offset, whence)
+        if offset == 0 and whence == 0:
+            self._bytes_read = 0
+        return pos
+
+    def tell(self) -> int:
+        return self._stream.tell()
+
+    def readable(self) -> bool:
+        return True
+
+    def writable(self) -> bool:
+        return False
+
+    def seekable(self) -> bool:
+        return self._stream.seekable()
+
+    def flush(self) -> None:
+        return None
+
+    @property
+    def closed(self) -> bool:
+        return self._stream.closed
+
+    def close(self) -> None:
+        self._stream.close()
 
 
 def _is_zip_binary(source: IO[bytes]) -> bool:

@@ -18,7 +18,7 @@ GPL-3.0-only)에 위임합니다(ADR-002).
 
 | 표면 | 진입점 | 설명 |
 |------|--------|------|
-| OpenAPI 클라이언트 | `from mois import MoisClient` | 195개 업종 조회/이력조회/증분조회, 동기와 `MoisClient()` 비동기 |
+| OpenAPI 클라이언트 | `from mois import MoisClient` | 195개 업종 조회/이력조회/증분조회(비동기 전용) |
 | 파일 다운로드 클라이언트 | `from mois import LocalDataFileClient` | localdata 인허가정보 파일 195종 다운로드와 스트리밍 로드 |
 | SQLite/SpatiaLite 적재 | `from mois import create_sqlite_schema, upsert_places` | 마스터-디테일 + JSON 컬럼 로컬 DB 모델과 증분 동기화 helper |
 | 지오코딩 검증 helper | `validate_address_geocoding_probe` | `kor-travel-geo` 결과와 자체 좌표를 비교만 함(ADR-002) |
@@ -106,7 +106,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-이 예제는 `hospitals` 업종의 동기 증분조회만 다룹니다. 비동기 호출, 파일 다운로드, SQLite 적재, DB
+이 예제는 `hospitals` 업종의 비동기 증분조회만 다룹니다. 파일 다운로드, SQLite 적재, DB
 브라우저는 위 "먼저 읽을 문서" 표의 각 문서를 참고하십시오.
 
 ## 검증

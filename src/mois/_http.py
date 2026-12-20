@@ -33,7 +33,9 @@ class _KeyLogFilter(logging.Filter):
         return True
 
 
-logging.getLogger("httpx").addFilter(_KeyLogFilter())
+_key_log_filter = _KeyLogFilter()
+logging.getLogger("httpx").addFilter(_key_log_filter)
+logging.getLogger("httpcore").addFilter(_key_log_filter)
 
 
 class AsyncTransport(Protocol):

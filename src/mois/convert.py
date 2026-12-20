@@ -150,6 +150,8 @@ def to_number(value: object) -> int | float | None:
         number = Decimal(text.replace(",", ""))
     except InvalidOperation:
         return None
+    if not number.is_finite():
+        return None
     if number == number.to_integral_value():
         return int(number)
     return float(number)

@@ -15,6 +15,7 @@ import httpx
 
 from ._file_io import run_file_io
 from ._ratelimit import AsyncTokenBucket
+from .exceptions import MoisRequestError, MoisServerError
 
 _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 _SERVICE = "s3"
@@ -39,7 +40,12 @@ def join_object_key(*parts: str | Path) -> str:
         text = str(part).replace("\\", "/").strip("/")
         if not text:
             continue
-        joined.append(normalize_object_prefix(text))
+        cleaned = [
+            segment
+            for segment in PurePosixPath(text).parts
+            if segment not in {"", ".", "..", "/"} and ":" not in segment
+        ]
+        joined.extend(cleaned)
     return str(PurePosixPath(*joined)) if joined else "python-mois-api"
 
 
@@ -174,8 +180,8 @@ def _signed_request_helper(
     headers: dict[str, str] | None,
     payload_hash: str,
     region: str,
-    access_key: str | None = field(repr=False),
-    secret_key: str | None = field(repr=False),
+    access_key: str | None = None,
+    secret_key: str | None = None,
 ) -> tuple[str, dict[str, str]]:
     method = method.upper()
     request_time = datetime.now(UTC)
@@ -364,16 +370,20 @@ class RustfsClient:
             access_key=self._config.access_key,
             secret_key=self._config.secret_key,
         )
-        timeout = httpx.Timeout(60.0, connect=10.0, read=None, write=None, pool=10.0)
+        timeout = httpx.Timeout(60.0, connect=10.0, read=60.0, write=60.0, pool=10.0)
         if self._client is None:
             self._client = httpx.AsyncClient(timeout=timeout)
         try:
             response = await self._client.request(
                 method, url, headers=signed_headers, content=content, follow_redirects=False
             )
+        except httpx.HTTPError as exc:
+            raise MoisRequestError(f"RustFS 요청 실패: {exc}") from exc
         finally:
             if isinstance(content, AsyncFileChunkIterator):
                 await content.aclose()
         if response.status_code not in expected_status:
-            raise ValueError(f"RustFS request failed: HTTP {response.status_code}")
+            if response.status_code >= 500:
+                raise MoisServerError(f"RustFS request failed: HTTP {response.status_code}")
+            raise MoisRequestError(f"RustFS request failed: HTTP {response.status_code}")
         return response

@@ -4,6 +4,7 @@
 
 ## [Unreleased]
 
+- Python 기준을 3.12로 올렸다(`requires-python >=3.12`). 쓰는 앱이 모두 3.12다. CI도 3.12 하나로 돌린다. 공개 API와 해석 결과는 그대로다.
 - `LocalDataFileClient(http_transport=...)`·`MoisClient(http_transport=...)`(내부
   `AsyncHttpxTransport`도 같다): 라이브러리가 만드는 httpx client가 거칠 `httpx.AsyncBaseTransport`를
   주입한다(예: 운영 콘솔 호출 로그 transport 래퍼). landing·검증·다운로드와 redirect 후속 요청이 모두

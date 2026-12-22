@@ -7,12 +7,12 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, TypeAlias
+from typing import Any
 
-ServiceSlug: TypeAlias = str
-ManagementNumber: TypeAlias = str
-OpenApiItem: TypeAlias = Mapping[str, Any]
-LocalDataRow: TypeAlias = Mapping[str, Any]
+ServiceSlug = str
+ManagementNumber = str
+OpenApiItem = Mapping[str, Any]
+LocalDataRow = Mapping[str, Any]
 
 
 class CoordinateReferenceSystem(StrEnum):

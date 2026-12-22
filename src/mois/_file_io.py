@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import ParamSpec, TypeVar
+from typing import ParamSpec
 
 P = ParamSpec("P")
-T = TypeVar("T")
 
 
-async def run_file_io(fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+async def run_file_io[**P, T](fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
     """취소 시에도 실행 중인 파일 작업이 끝난 뒤 자원을 반환합니다."""
     task = asyncio.create_task(asyncio.to_thread(fn, *args, **kwargs))
     try:

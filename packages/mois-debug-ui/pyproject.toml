@@ -7,7 +7,7 @@ name = "python-mois-debug-ui"
 version = "0.1.0"
 description = "python-mois-api SQLite localdata DB 점검용 디버그 웹 UI."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = { text = "MIT" }
 authors = [
   { name = "digitie" }
@@ -40,13 +40,13 @@ mois_debug_ui = ["py.typed"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "PIE", "C4", "PT", "RET", "RSE", "RUF"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 warn_unused_ignores = true
 

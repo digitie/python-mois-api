@@ -66,6 +66,8 @@ $env:PROJ_LIB = "F:\dev\spatialite\bin"
 - `opn_authority_code`는 구분값의 일부라 `NULL`이 아니라 빈 문자열로 저장합니다. `PlaceRecord`로 읽을 때는 `None`으로 돌려줍니다.
 - `sync_localdata_source_db()`는 읽은 행 수와 저장된 고유 행 수가 다르면 `MoisDuplicateRowError`로 실패합니다. 그 업종의 변경은 반영하지 않고 직전 행을 남기며, `mois_batch_sync_log`에 `failed`로 적습니다. 덮는 것을 허용하려면 `on_duplicate="count"`를 주고 결과의 `duplicate_count`를 확인합니다.
 - `org_code` 없이 받은 전국 파일에 더는 없는 행은 지웁니다(`removed_count`). 폐업한 곳은 파일에 상태로 남으므로 지워지지 않습니다. 기관 코드가 개편되어 옛 코드의 행이 사라진 경우 옛 행이 새 행과 함께 남지 않게 하기 위해서입니다.
+- 전국 파일의 고유 행 수가 직전에 저장한 수보다 1%(최소 2행)를 넘게 줄면 잘린 파일로 보고 `MoisRowCountDropError`로 실패합니다. 직전 행은 그대로 남습니다. 폐업한 곳도 파일에 남아 정상적인 파일은 거의 줄지 않고, 기관 개편은 코드만 바뀌어 전체 수가 같습니다. 정말 줄어든 것을 확인했으면 `max_shrink_ratio=1`로 다시 부릅니다. 처음 받는 업종은 견줄 행이 없으므로 행 수를 직접 확인합니다.
+- 위 두 오류에서 직전 행을 남기는 것은 `commit=True`(기본값)일 때입니다. `commit=False`면 호출자가 rollback해야 합니다.
 - 기관 코드는 바뀔 수 있습니다. 행정구역이나 담당 부서가 개편되면 같은 장소가 새 기관 코드로 나옵니다. 이 값을 자기 식별값으로 쓰는 앱은 그 경우를 따로 다뤄야 합니다.
 
 ### 옛 형식의 파일

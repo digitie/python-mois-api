@@ -12,6 +12,8 @@
 - `sync_localdata_source_db()`는 읽은 행 수와 고유 행 수가 다르면 `MoisDuplicateRowError`로 실패하고 그
   업종의 직전 행을 남긴다. `on_duplicate="count"`면 결과의 `duplicate_count`로 센다. 전국 파일에서 사라진
   행은 지우고 `removed_count`로 알린다(`org_code`를 준 동기화는 지우지 않는다).
+- 전국 파일의 행 수가 직전보다 1%(최소 2행)를 넘게 줄면 `sync_localdata_source_db()`가 잘린 파일로 보고
+  `MoisRowCountDropError`로 실패하고 직전 행을 남긴다. `max_shrink_ratio`로 바꿀 수 있다.
 
 - Python 기준을 3.12로 올렸다(`requires-python >=3.12`). 쓰는 앱이 모두 3.12다. CI도 3.12 하나로 돌린다. 공개 API와 해석 결과는 그대로다.
 - `LocalDataFileClient(http_transport=...)`·`MoisClient(http_transport=...)`(내부

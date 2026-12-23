@@ -40,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from .convert import field_for_header
-from .exceptions import MoisDuplicateRowError, MoisStorageFormatError
+from .exceptions import MoisDuplicateRowError, MoisRowCountDropError, MoisStorageFormatError
 from .models import KatecPoint, LocalDataRecord, StationCoordinates, Wgs84Point
 
 PROMOTED_DATA_FIELDS = frozenset(
@@ -701,6 +701,13 @@ def build_place_models(
     return master, detail
 
 
+MAX_SHRINK_RATIO = 0.01
+"""전국 파일이 한 번에 줄어도 되는 비율. 폐업한 행도 남아 정상이면 거의 줄지 않는다."""
+
+_MIN_ALLOWED_DROP = 2
+"""행이 몇십 개뿐인 업종에서 원천이 한두 행을 정정한 것까지 막지 않기 위한 최소 허용치."""
+
+
 async def sync_localdata_source_db(
     session: AsyncSession,
     client: Any,
@@ -712,6 +719,7 @@ async def sync_localdata_source_db(
     sync_kind: str = "localdata_full",
     commit: bool = True,
     on_duplicate: Literal["raise", "count"] = "raise",
+    max_shrink_ratio: float = MAX_SHRINK_RATIO,
 ) -> LocalDataSourceDbSyncResult:
     """Refresh the MOIS source DB from `LocalDataFileClient` public iterators.
 
@@ -720,11 +728,16 @@ async def sync_localdata_source_db(
     rows through `iter_closed_place_records()`.
 
     읽은 행 수와 저장된 고유 행 수가 다르면(같은 `(업종, 기관 코드, 관리번호)`가 두 번 나옴)
-    기본값은 `MoisDuplicateRowError`다. 그 업종의 변경은 반영하지 않고 직전 행을 남긴다.
-    `on_duplicate="count"`면 뒤 행을 남기고 `duplicate_count`로 센다.
+    기본값은 `MoisDuplicateRowError`다. `on_duplicate="count"`면 뒤 행을
+    남기고 `duplicate_count`로 센다.
 
     `org_code` 없이 받은 전국 파일에 더는 없는 행은 지운다. 폐업한 곳은 파일에 상태로 남으므로
-    지워지지 않는다. 행이 하나도 없는 파일은 아무것도 지우지 않는다.
+    지워지지 않는다. 고유 행 수가 직전에 저장한 수보다 `max_shrink_ratio`(기본 1%, 최소 2행)를 넘게
+    줄면 잘린 파일로 보고 `MoisRowCountDropError`다. 정말 줄어든 것을 확인했으면
+    `max_shrink_ratio=1`로 다시 부른다. 처음 받는 업종은 견줄 행이 없어 이 검사를 받지 않는다.
+
+    두 오류가 나면 `commit=True`일 때는 그 업종의 변경을 되돌리고 직전 행을 남기며 실패를 기록한다.
+    `commit=False`일 때는 되돌리지 않는다. 호출자가 transaction을 rollback해야 한다.
     """
 
     slugs = tuple(str(slug).strip() for slug in service_slugs if str(slug).strip())
@@ -734,6 +747,8 @@ async def sync_localdata_source_db(
         raise ValueError("batch_size must be positive")
     if on_duplicate not in ("raise", "count"):
         raise ValueError("on_duplicate must be 'raise' or 'count'")
+    if not 0 <= max_shrink_ratio <= 1:
+        raise ValueError("max_shrink_ratio must be between 0 and 1")
 
     scanned_count = 0
     upserted_count = 0
@@ -746,6 +761,7 @@ async def sync_localdata_source_db(
     for slug in slugs:
         slug_scanned = 0
         sync_id = uuid.uuid4().hex
+        previous_count = await session.run_sync(_count_rows, slug)
         async with aclosing(client.iter(slug, org_code=org_code, encoding=encoding)) as iterator:
             async for batch in _async_batches(iterator, batch_size):
                 slug_scanned += len(batch)
@@ -759,12 +775,19 @@ async def sync_localdata_source_db(
                         unknown_status_count += 1
                 written_ids = await session.run_sync(bulk_upsert_places, batch, sync_id=sync_id)
                 upserted_count += len(written_ids)
-        distinct_count = await session.run_sync(_count_synced_rows, slug, sync_id)
+        distinct_count = await session.run_sync(_count_rows, slug, sync_id)
         slug_duplicates = slug_scanned - distinct_count
+        allowed_drop = max(_MIN_ALLOWED_DROP, int(previous_count * max_shrink_ratio))
+        error: MoisDuplicateRowError | MoisRowCountDropError | None = None
         if slug_duplicates and on_duplicate == "raise":
             error = MoisDuplicateRowError(
                 slug, scanned_count=slug_scanned, distinct_count=distinct_count
             )
+        elif org_code is None and previous_count - distinct_count > allowed_drop:
+            error = MoisRowCountDropError(
+                slug, previous_count=previous_count, distinct_count=distinct_count
+            )
+        if error is not None:
             if commit:
                 await session.rollback()
                 await session.run_sync(
@@ -803,15 +826,17 @@ async def sync_localdata_source_db(
     )
 
 
-def _count_synced_rows(session: Session, service_slug: str, sync_id: str) -> int:
-    return int(
-        session.scalar(
-            select(func.count())
-            .select_from(PlaceMaster)
-            .where(PlaceMaster.service_slug == service_slug, PlaceMaster.last_sync_id == sync_id)
-        )
-        or 0
+def _count_rows(session: Session, service_slug: str, sync_id: str | None = None) -> int:
+    """업종의 저장된 행 수. `sync_id`를 주면 그 동기화가 쓴 행만 센다."""
+
+    statement = (
+        select(func.count())
+        .select_from(PlaceMaster)
+        .where(PlaceMaster.service_slug == service_slug)
     )
+    if sync_id is not None:
+        statement = statement.where(PlaceMaster.last_sync_id == sync_id)
+    return int(session.scalar(statement) or 0)
 
 
 def _delete_unsynced_rows(session: Session, service_slug: str, sync_id: str) -> int:

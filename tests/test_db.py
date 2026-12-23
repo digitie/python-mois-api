@@ -16,6 +16,7 @@ from mois import (
     BatchSyncLog,
     LocalDataSourceDbSyncResult,
     MoisDuplicateRowError,
+    MoisRowCountDropError,
     MoisStorageFormatError,
     PlaceDetail,
     PlaceMaster,
@@ -419,4 +420,64 @@ async def test_nationwide_sync_removes_rows_missing_from_the_file(tmp_path: Path
         empty = await sync_localdata_source_db(session, client, service_slugs=("hospitals",))
         assert (empty.scanned_count, empty.removed_count) == (0, 0)
         assert len(await _stored_names(session)) == 3
+    await engine.dispose()
+
+
+@pytest.mark.parametrize("kept", [0, 5, 197])
+async def test_truncated_nationwide_file_fails_and_keeps_previous_rows(
+    tmp_path: Path, kept: int
+) -> None:
+    rows = [("3000000", f"A{number}", "이름") for number in range(200)]
+    client = FakeLocalDataFileClient({"hospitals": _license_csv(*rows)})
+    engine, session = await _source_session(tmp_path)
+    async with session:
+        await sync_localdata_source_db(session, client, service_slugs=("hospitals",))
+
+        client.rows["hospitals"] = _license_csv(*rows[:kept])
+        with pytest.raises(MoisRowCountDropError) as caught:
+            await sync_localdata_source_db(session, client, service_slugs=("hospitals",))
+        assert (caught.value.previous_count, caught.value.distinct_count) == (200, kept)
+        assert len(await _stored_names(session)) == 200
+        log = await session.get(
+            BatchSyncLog, {"service_slug": "hospitals", "sync_kind": "localdata_full"}
+        )
+        assert log is not None
+        assert log.status == "failed"
+
+        # 기관 하나만 받은 파일은 전국 수와 견주지 않는다.
+        await sync_localdata_source_db(
+            session, client, service_slugs=("hospitals",), org_code="3000000"
+        )
+        # 두 행까지는 원천이 정정한 것으로 보고 지운다.
+        client.rows["hospitals"] = _license_csv(*rows[:198])
+        small = await sync_localdata_source_db(session, client, service_slugs=("hospitals",))
+        assert small.removed_count == 2
+
+        # 정말 줄어든 것을 확인했으면 받아들인다.
+        client.rows["hospitals"] = _license_csv(*rows[:5])
+        accepted = await sync_localdata_source_db(
+            session, client, service_slugs=("hospitals",), max_shrink_ratio=1
+        )
+        assert accepted.removed_count == 193
+        with pytest.raises(ValueError, match="max_shrink_ratio"):
+            await sync_localdata_source_db(
+                session, client, service_slugs=("hospitals",), max_shrink_ratio=2
+            )
+    await engine.dispose()
+
+
+async def test_uncommitted_sync_leaves_the_rollback_to_the_caller(tmp_path: Path) -> None:
+    rows = [("3000000", f"A{number}", "처음") for number in range(10)]
+    client = FakeLocalDataFileClient({"hospitals": _license_csv(*rows)})
+    engine, session = await _source_session(tmp_path)
+    async with session:
+        await sync_localdata_source_db(session, client, service_slugs=("hospitals",))
+        client.rows["hospitals"] = _license_csv(("3000000", "A0", "나중"))
+        with pytest.raises(MoisRowCountDropError):
+            await sync_localdata_source_db(
+                session, client, service_slugs=("hospitals",), commit=False
+            )
+        assert "나중" in await _stored_names(session)
+        await session.rollback()
+        assert await _stored_names(session) == ["처음"] * 10
     await engine.dispose()

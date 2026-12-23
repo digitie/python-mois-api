@@ -106,6 +106,26 @@ class MoisDuplicateRowError(MoisError):
         self.distinct_count = distinct_count
 
 
+class MoisRowCountDropError(MoisError):
+    """전국 파일의 행 수가 직전에 저장한 수보다 크게 줄어든 경우(잘린 파일로 봅니다).
+
+    폐업한 곳도 파일에 상태로 남아 행 수는 거의 줄지 않습니다. 빠진 행을 지우지 않도록 그 업종의
+    동기화를 실패로 끝냅니다.
+    """
+
+    retryable = False
+
+    def __init__(self, service_slug: str, *, previous_count: int, distinct_count: int) -> None:
+        super().__init__(
+            f"{service_slug}: 전국 파일이 {previous_count}행에서 {distinct_count}행으로 줄었습니다"
+            "(잘린 파일일 수 있음)",
+            result_code="ROW_COUNT_DROP",
+        )
+        self.service_slug = service_slug
+        self.previous_count = previous_count
+        self.distinct_count = distinct_count
+
+
 class MoisStorageFormatError(MoisError):
     """SQLite 저장 파일이 기관 코드 없이 관리번호로만 행을 구분하던 옛 형식인 경우."""
 

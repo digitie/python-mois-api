@@ -62,7 +62,7 @@ client.iter_history_at("hospitals", "20260101", org_code="3000000")
 client.get_history_at("hospitals", "20260101", org_code="3000000")
 ```
 
-운영 배치에서는 `(service_slug, MNG_NO)`를 UPSERT 키로 사용하고, 폐업/취소 상태는 물리 삭제가 아니라 soft delete 상태 갱신으로 처리하는 것을 권장합니다.
+운영 배치에서는 `(service_slug, OPN_ATMY_GRP_CD, MNG_NO)`를 UPSERT 키로 사용하고, 폐업/취소 상태는 물리 삭제가 아니라 soft delete 상태 갱신으로 처리하는 것을 권장합니다.
 
 전체 195개 증분조회 대상과 공공데이터포털 활용신청 링크는 `list_incremental_openapi_endpoints()`와 [증분 OpenAPI 목록과 신청 링크](docs/incremental-openapi.md)에서 확인합니다.
 
@@ -120,6 +120,6 @@ localdata 파일은 CP949 CSV입니다. 로더는 다음 변환을 수행합니�
 - `PlaceDetail`: `mois_place_detail`, 업종별 특수 필드와 원본 JSON
 - `BatchSyncLog`: `mois_batch_sync_log`, 증분/파일 동기화 상태
 - `create_sqlite_schema()`: SQLite 테이블과 선택적 SpatiaLite geometry 컬럼 생성
-- `upsert_places()`: `(service_slug, mng_no)` 기준 UPSERT
+- `upsert_places()`: `(service_slug, opn_authority_code, mng_no)` 기준 UPSERT
 
 법정동코드, 도로명코드, 건물관리번호 연계 후보와 보강 흐름은 [SQLite/SpatiaLite DB 적재](docs/database.md)에 정리했습니다.

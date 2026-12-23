@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from pathlib import Path
 from uuid import UUID
 
 import pytest
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.dialects import sqlite
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateTable
 
@@ -14,17 +15,23 @@ from mois import (
     Base,
     BatchSyncLog,
     LocalDataSourceDbSyncResult,
+    MoisDuplicateRowError,
+    MoisStorageFormatError,
+    PlaceDetail,
     PlaceMaster,
     PlaceRecord,
     PlaceServiceSummary,
     PlaceStatsSummary,
     build_place_models,
+    bulk_upsert_places,
     create_sqlite_schema,
     infer_domain_category,
     iter_closed_place_records,
     iter_open_place_records,
+    iter_place_records,
     record_to_place_record,
     refresh_sqlite_derived_tables,
+    sqlite_storage_is_outdated,
     sync_localdata_source_db,
     upsert_place,
 )
@@ -144,6 +151,53 @@ def test_sqlite_master_table_ddl_contains_wkt_and_indexes() -> None:
     assert "ix_mois_place_master_detail_status_lookup" in index_names
     assert "ix_mois_place_master_is_open" in index_names
     assert "ix_mois_place_master_subtype" in index_names
+
+
+def test_schema_rejects_storage_keyed_by_management_number_only() -> None:
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    assert sqlite_storage_is_outdated(engine) is False
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE mois_place_master (place_id CHAR(32) PRIMARY KEY,"
+                " service_slug VARCHAR(120) NOT NULL, mng_no VARCHAR(120) NOT NULL,"
+                " opn_authority_code VARCHAR(20), CONSTRAINT uq_mois_place_master_source"
+                " UNIQUE (service_slug, mng_no))"
+            )
+        )
+
+    assert sqlite_storage_is_outdated(engine) is True
+    with pytest.raises(MoisStorageFormatError, match="옛 형식"):
+        create_sqlite_schema(engine, load_spatialite=False)
+    with engine.connect() as connection:
+        tables = connection.execute(
+            text("SELECT name FROM sqlite_master WHERE type = 'table'")
+        ).scalars()
+        assert list(tables) == ["mois_place_master"]
+
+
+def test_same_management_number_in_two_authorities_keeps_both_rows() -> None:
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    create_sqlite_schema(engine, load_spatialite=False)
+    assert sqlite_storage_is_outdated(engine) is False
+    first, second, unknown = (
+        PlaceRecord(
+            service_slug="golf_courses", mng_no="G1", opn_authority_code=code, place_name=name
+        )
+        for code, name in (("3000000", "가 골프장"), ("4000000", "나 골프장"), (None, "다 골프장"))
+    )
+
+    with Session(engine) as session:
+        ids = bulk_upsert_places(session, [second, first, unknown])
+        assert len(set(ids)) == 3
+        assert bulk_upsert_places(session, [second, first, unknown]) == ids
+        stored = list(iter_place_records(session, service_slugs=("golf_courses",)))
+
+    assert [(place.opn_authority_code, place.place_name) for place in stored] == [
+        (None, "다 골프장"),
+        ("3000000", "가 골프장"),
+        ("4000000", "나 골프장"),
+    ]
 
 
 def test_sqlite_schema_upsert_and_json_filter() -> None:
@@ -275,4 +329,94 @@ async def test_sync_localdata_source_db_keeps_open_and_closed_rows_queryable() -
     assert closed_places[0].mng_no == "PHMA2"
     assert closed_places[0].is_open is False
 
+    await engine.dispose()
+
+
+def _license_csv(*rows: tuple[str, str, str]) -> str:
+    return with_common_license_columns(
+        "개방자치단체코드,관리번호,인허가일자,영업상태코드,영업상태명,사업장명\n"
+        + "".join(f"{org},{number},2025-02-28,01,영업/정상,{name}\n" for org, number, name in rows)
+    )
+
+
+async def _source_session(tmp_path: Path) -> tuple[AsyncEngine, AsyncSession]:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'mois.sqlite').as_posix()}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    return engine, AsyncSession(engine)
+
+
+async def _stored_names(session: AsyncSession) -> list[str | None]:
+    return await session.run_sync(
+        lambda db: [place.place_name for place in iter_place_records(db)]
+    )
+
+
+@pytest.mark.parametrize("batch_size", [1, 10])
+async def test_sync_fails_when_rows_share_a_key_and_keeps_previous_rows(
+    tmp_path: Path, batch_size: int
+) -> None:
+    client = FakeLocalDataFileClient({"hospitals": _license_csv(("3000000", "A1", "처음"))})
+    engine, session = await _source_session(tmp_path)
+    async with session:
+        await sync_localdata_source_db(session, client, service_slugs=("hospitals",))
+
+        client.rows["hospitals"] = _license_csv(
+            ("3000000", "A1", "앞"), ("4000000", "A1", "다른 기관"), ("3000000", "A1", "뒤")
+        )
+        with pytest.raises(MoisDuplicateRowError) as caught:
+            await sync_localdata_source_db(
+                session, client, service_slugs=("hospitals",), batch_size=batch_size
+            )
+        assert (caught.value.scanned_count, caught.value.distinct_count) == (3, 2)
+        assert await _stored_names(session) == ["처음"]
+        log = await session.get(
+            BatchSyncLog, {"service_slug": "hospitals", "sync_kind": "localdata_full"}
+        )
+        assert log is not None
+        assert log.status == "failed"
+        assert log.last_success_at is not None
+
+        counted = await sync_localdata_source_db(
+            session,
+            client,
+            service_slugs=("hospitals",),
+            batch_size=batch_size,
+            on_duplicate="count",
+        )
+        assert (counted.scanned_count, counted.duplicate_count) == (3, 1)
+        assert await _stored_names(session) == ["뒤", "다른 기관"]
+    await engine.dispose()
+
+
+async def test_nationwide_sync_removes_rows_missing_from_the_file(tmp_path: Path) -> None:
+    client = FakeLocalDataFileClient(
+        {
+            "hospitals": _license_csv(("3000000", "A1", "옛 기관"), ("3000000", "A2", "그대로")),
+            "clinics": _license_csv(("3000000", "A1", "다른 업종")),
+        }
+    )
+    engine, session = await _source_session(tmp_path)
+    async with session:
+        await sync_localdata_source_db(session, client, service_slugs=("hospitals", "clinics"))
+
+        # 기관 코드가 3000000에서 5000000으로 개편된 파일. 옛 코드의 행이 함께 남으면 안 된다.
+        client.rows["hospitals"] = _license_csv(
+            ("5000000", "A1", "새 기관"), ("3000000", "A2", "그대로")
+        )
+        partial = await sync_localdata_source_db(
+            session, client, service_slugs=("hospitals",), org_code="5000000"
+        )
+        assert partial.removed_count == 0
+        assert len(await _stored_names(session)) == 4
+
+        result = await sync_localdata_source_db(session, client, service_slugs=("hospitals",))
+        assert result.removed_count == 1
+        assert await _stored_names(session) == ["다른 업종", "새 기관", "그대로"]
+        assert len((await session.scalars(select(PlaceDetail.place_id))).all()) == 3
+
+        client.rows["hospitals"] = _license_csv()
+        empty = await sync_localdata_source_db(session, client, service_slugs=("hospitals",))
+        assert (empty.scanned_count, empty.removed_count) == (0, 0)
+        assert len(await _stored_names(session)) == 3
     await engine.dispose()

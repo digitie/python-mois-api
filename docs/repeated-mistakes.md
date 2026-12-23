@@ -35,7 +35,7 @@
 - `DAT_UPDT_PNT`는 개방데이터 보강 수정도 포함합니다.
 - 원천데이터 수정 시점 기준 증분조회는 `LAST_MDFCN_PNT`를 사용합니다.
 - 배치 동기화에서는 마지막 성공 시각을 별도 로그 테이블에 저장하고 다음 실행의 `GTE` 조건으로 사용합니다.
-- UPSERT 키는 관리번호 단독보다 `(service_slug, MNG_NO)` 조합이 안전합니다.
+- UPSERT 키는 `(service_slug, OPN_ATMY_GRP_CD, MNG_NO)`입니다. 관리번호는 기관마다 겹치는 업종이 많아 `(service_slug, MNG_NO)`로 쓰면 다른 기관의 장소를 조용히 덮습니다.
 - 실제 CSV에는 `MNG_NO`가 공백인 행이 있으므로 원본 `management_number`는 `None`으로 보존하고, DB 적재용 `PlaceRecord.mng_no`에만 `missing-mng-no-<sha256>` 대체 키를 사용합니다.
 - 폐업/취소 데이터는 삭제하지 말고 영업상태와 폐업일자를 갱신하는 소프트 삭제로 처리합니다.
 

@@ -84,3 +84,36 @@ class MoisSchemaDriftWarning(UserWarning):
 
 class MoisCatalogError(MoisError):
     """알 수 없는 API/파일 카탈로그 항목을 요청한 경우."""
+
+
+class MoisDuplicateRowError(MoisError):
+    """한 업종 파일에서 같은 `(업종, 기관 코드, 관리번호)`가 두 번 이상 나온 경우.
+
+    뒤 행이 앞 행을 덮어 장소가 빠지므로 그 업종의 동기화를 실패로 끝냅니다. 같은 파일을 다시
+    받아도 같으므로 재시도 근거가 아닙니다.
+    """
+
+    retryable = False
+
+    def __init__(self, service_slug: str, *, scanned_count: int, distinct_count: int) -> None:
+        super().__init__(
+            f"{service_slug}: 읽은 {scanned_count}행이 고유 {distinct_count}행으로 줄었습니다"
+            f"(같은 기관 코드·관리번호가 {scanned_count - distinct_count}번 겹침)",
+            result_code="DUPLICATE_ROW",
+        )
+        self.service_slug = service_slug
+        self.scanned_count = scanned_count
+        self.distinct_count = distinct_count
+
+
+class MoisStorageFormatError(MoisError):
+    """SQLite 저장 파일이 기관 코드 없이 관리번호로만 행을 구분하던 옛 형식인 경우."""
+
+    retryable = False
+
+    def __init__(self) -> None:
+        super().__init__(
+            "MOIS SQLite 파일이 옛 형식입니다(관리번호만으로 행을 구분해 기관끼리 덮였습니다). "
+            "파일을 지우고 원천 파일을 다시 받으세요.",
+            result_code="STORAGE_FORMAT",
+        )

@@ -190,7 +190,7 @@ async def verify_hospitals(limit: int = 100) -> None:
 확장할 수 있습니다.
 
 1. `mois`로 195개 업종의 변경분을 `iter_updated`로 수집.
-2. `(service_slug, MNG_NO)` 기준 UPSERT(소프트 삭제 포함).
+2. `(service_slug, OPN_ATMY_GRP_CD, MNG_NO)` 기준 UPSERT(소프트 삭제 포함).
 3. 좌표가 비거나 EPSG:5174 → WGS84 변환 결과가 의심스러우면 `kor-travel-geo`의
    `geocode(road_address)`를 (adapter를 통해) 호출.
 4. 결과가 `distance_tolerance_m` 안이면 `mois_place_master.lat/lon`, `legal_dong_code`,

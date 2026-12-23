@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+- **저장 형식 변경(다시 받아야 함)**: SQLite의 행 구분값에 기관 코드(`opn_authority_code`)를 더했다.
+  관리번호만 쓰던 때는 기관끼리 같은 번호를 쓰는 업종에서 뒤 행이 앞 행을 덮었다(2026-12-23 파일의
+  42개 업종 중 34개, 63,750행이 13,649행으로 줄어듦). `place_id`도 이 값으로 만들어 바뀐다. 옛 형식 파일은
+  `create_sqlite_schema()`가 `MoisStorageFormatError`로 거부하므로 지우고 다시 받는다.
+  확인 함수는 `sqlite_storage_is_outdated(engine)`.
+- `sync_localdata_source_db()`는 읽은 행 수와 고유 행 수가 다르면 `MoisDuplicateRowError`로 실패하고 그
+  업종의 직전 행을 남긴다. `on_duplicate="count"`면 결과의 `duplicate_count`로 센다. 전국 파일에서 사라진
+  행은 지우고 `removed_count`로 알린다(`org_code`를 준 동기화는 지우지 않는다).
+
 - Python 기준을 3.12로 올렸다(`requires-python >=3.12`). 쓰는 앱이 모두 3.12다. CI도 3.12 하나로 돌린다. 공개 API와 해석 결과는 그대로다.
 - `LocalDataFileClient(http_transport=...)`·`MoisClient(http_transport=...)`(내부
   `AsyncHttpxTransport`도 같다): 라이브러리가 만드는 httpx client가 거칠 `httpx.AsyncBaseTransport`를

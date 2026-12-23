@@ -75,7 +75,7 @@ PDF의 권장 운영 방식은 일 1회 야간 배치입니다. 초 단위 스�
 2. `client.iter_updated(slug, since)`로 `DAT_UPDT_PNT::GTE` 조건을 호출합니다.
 3. 원천데이터 수정 시점만 보고 싶으면 `client.iter_updated(slug, since, source_modified=True)`를 사용합니다.
 4. `totalCount`, `pageNo`, `numOfRows` 기준으로 모든 페이지를 순회합니다.
-5. `(service_slug, MNG_NO)` 기준으로 UPSERT합니다.
+5. `(service_slug, OPN_ATMY_GRP_CD, MNG_NO)` 기준으로 UPSERT합니다.
 6. `SALS_STTS_CD` 또는 `SALS_STTS_NM`이 폐업/취소 계열이면 물리 삭제하지 않고 소프트 삭제 상태로 갱신합니다.
 7. 이력조회는 `client.iter_history_at(slug, base_date, org_code=...)`로 별도 적재합니다.
 8. 실패한 행은 원본 페이로드와 예외를 로그에 격리합니다.

@@ -12,7 +12,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -28,6 +28,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    delete,
     func,
     select,
     text,
@@ -39,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from .convert import field_for_header
+from .exceptions import MoisDuplicateRowError, MoisRowCountDropError, MoisStorageFormatError
 from .models import KatecPoint, LocalDataRecord, StationCoordinates, Wgs84Point
 
 PROMOTED_DATA_FIELDS = frozenset(
@@ -371,7 +373,10 @@ class PlaceMaster(Base):
 
     __tablename__ = "mois_place_master"
     __table_args__ = (
-        UniqueConstraint("service_slug", "mng_no", name="uq_mois_place_master_source"),
+        # 관리번호는 기관(개방자치단체) 안에서만 고유한 업종이 많다. 기관 코드가 없으면 서로 덮는다.
+        UniqueConstraint(
+            "service_slug", "mng_no", "opn_authority_code", name="uq_mois_place_master_source"
+        ),
         Index("ix_mois_place_master_status", "service_slug", "status_code"),
         Index("ix_mois_place_master_detail_status", "service_slug", "detail_status_code"),
         Index("ix_mois_place_master_detail_status_lookup", "detail_status_code", "updated_at"),
@@ -399,7 +404,10 @@ class PlaceMaster(Base):
     category: Mapped[str | None] = mapped_column(String(80))
     title: Mapped[str | None] = mapped_column(String(160))
     domain_category: Mapped[str | None] = mapped_column(String(80))
-    opn_authority_code: Mapped[str | None] = mapped_column(String(20))
+    # 구분값의 일부라 NULL 대신 빈 문자열로 둔다(SQLite는 NULL끼리 다른 값으로 본다).
+    opn_authority_code: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="", server_default=text("''")
+    )
     place_name: Mapped[str | None] = mapped_column(String(300))
     status_code: Mapped[str | None] = mapped_column(String(20))
     status_name: Mapped[str | None] = mapped_column(String(80))
@@ -451,6 +459,8 @@ class PlaceMaster(Base):
     geom_wkt: Mapped[str | None] = mapped_column(Text)
     data_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_modified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 이 행을 마지막으로 쓴 전체 동기화의 식별자. 덮인 행을 세고 파일에서 사라진 행을 찾는 데 쓴다.
+    last_sync_id: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.current_timestamp(),
@@ -558,6 +568,10 @@ class LocalDataSourceDbSyncResult:
     open_count: int
     closed_count: int
     unknown_status_count: int
+    duplicate_count: int = 0
+    """같은 구분값이 다시 나와 앞 행을 덮은 행 수. `on_duplicate="count"`가 아니면 늘 0이다."""
+    removed_count: int = 0
+    """전국 파일에서 사라져 지운 행 수(`org_code`를 준 동기화에서는 지우지 않는다)."""
 
 
 def infer_domain_category(category: str | None, title: str | None = None) -> str | None:
@@ -606,7 +620,7 @@ def place_master_values(
         "category": place.category,
         "title": place.title,
         "domain_category": place.domain_category,
-        "opn_authority_code": place.opn_authority_code,
+        "opn_authority_code": place.opn_authority_code or "",
         "place_name": place.place_name,
         "status_code": place.status_code,
         "status_name": place.status_name,
@@ -687,6 +701,13 @@ def build_place_models(
     return master, detail
 
 
+MAX_SHRINK_RATIO = 0.01
+"""전국 파일이 한 번에 줄어도 되는 비율. 폐업한 행도 남아 정상이면 거의 줄지 않는다."""
+
+_MIN_ALLOWED_DROP = 2
+"""행이 몇십 개뿐인 업종에서 원천이 한두 행을 정정한 것까지 막지 않기 위한 최소 허용치."""
+
+
 async def sync_localdata_source_db(
     session: AsyncSession,
     client: Any,
@@ -697,12 +718,26 @@ async def sync_localdata_source_db(
     batch_size: int = 1000,
     sync_kind: str = "localdata_full",
     commit: bool = True,
+    on_duplicate: Literal["raise", "count"] = "raise",
+    max_shrink_ratio: float = MAX_SHRINK_RATIO,
 ) -> LocalDataSourceDbSyncResult:
     """Refresh the MOIS source DB from `LocalDataFileClient` public iterators.
 
     The source DB keeps open, closed, and cancelled localdata rows. Downstream
     feature libraries can query only the open rows or explicitly inspect closed
     rows through `iter_closed_place_records()`.
+
+    읽은 행 수와 저장된 고유 행 수가 다르면(같은 `(업종, 기관 코드, 관리번호)`가 두 번 나옴)
+    기본값은 `MoisDuplicateRowError`다. `on_duplicate="count"`면 뒤 행을
+    남기고 `duplicate_count`로 센다.
+
+    `org_code` 없이 받은 전국 파일에 더는 없는 행은 지운다. 폐업한 곳은 파일에 상태로 남으므로
+    지워지지 않는다. 고유 행 수가 직전에 저장한 수보다 `max_shrink_ratio`(기본 1%, 최소 2행)를 넘게
+    줄면 잘린 파일로 보고 `MoisRowCountDropError`다. 정말 줄어든 것을 확인했으면
+    `max_shrink_ratio=1`로 다시 부른다. 처음 받는 업종은 견줄 행이 없어 이 검사를 받지 않는다.
+
+    두 오류가 나면 `commit=True`일 때는 그 업종의 변경을 되돌리고 직전 행을 남기며 실패를 기록한다.
+    `commit=False`일 때는 되돌리지 않는다. 호출자가 transaction을 rollback해야 한다.
     """
 
     slugs = tuple(str(slug).strip() for slug in service_slugs if str(slug).strip())
@@ -710,16 +745,23 @@ async def sync_localdata_source_db(
         raise ValueError("service_slugs must contain at least one slug")
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
+    if on_duplicate not in ("raise", "count"):
+        raise ValueError("on_duplicate must be 'raise' or 'count'")
+    if not 0 <= max_shrink_ratio <= 1:
+        raise ValueError("max_shrink_ratio must be between 0 and 1")
 
     scanned_count = 0
     upserted_count = 0
     open_count = 0
     closed_count = 0
     unknown_status_count = 0
+    duplicate_count = 0
+    removed_count = 0
 
     for slug in slugs:
         slug_scanned = 0
-        slug_upserted = 0
+        sync_id = uuid.uuid4().hex
+        previous_count = await session.run_sync(_count_rows, slug)
         async with aclosing(client.iter(slug, org_code=org_code, encoding=encoding)) as iterator:
             async for batch in _async_batches(iterator, batch_size):
                 slug_scanned += len(batch)
@@ -731,9 +773,36 @@ async def sync_localdata_source_db(
                         closed_count += 1
                     else:
                         unknown_status_count += 1
-                written_ids = await session.run_sync(bulk_upsert_places, batch)
-                slug_upserted += len(written_ids)
+                written_ids = await session.run_sync(bulk_upsert_places, batch, sync_id=sync_id)
                 upserted_count += len(written_ids)
+        distinct_count = await session.run_sync(_count_rows, slug, sync_id)
+        slug_duplicates = slug_scanned - distinct_count
+        allowed_drop = max(_MIN_ALLOWED_DROP, int(previous_count * max_shrink_ratio))
+        error: MoisDuplicateRowError | MoisRowCountDropError | None = None
+        if slug_duplicates and on_duplicate == "raise":
+            error = MoisDuplicateRowError(
+                slug, scanned_count=slug_scanned, distinct_count=distinct_count
+            )
+        elif org_code is None and previous_count - distinct_count > allowed_drop:
+            error = MoisRowCountDropError(
+                slug, previous_count=previous_count, distinct_count=distinct_count
+            )
+        if error is not None:
+            if commit:
+                await session.rollback()
+                await session.run_sync(
+                    _upsert_sync_log,
+                    service_slug=slug,
+                    sync_kind=sync_kind,
+                    fetched_count=slug_scanned,
+                    status="failed",
+                    error_message=str(error),
+                )
+                await session.commit()
+            raise error
+        duplicate_count += slug_duplicates
+        if org_code is None and distinct_count:
+            removed_count += await session.run_sync(_delete_unsynced_rows, slug, sync_id)
         await session.run_sync(
             _upsert_sync_log,
             service_slug=slug,
@@ -752,7 +821,40 @@ async def sync_localdata_source_db(
         open_count=open_count,
         closed_count=closed_count,
         unknown_status_count=unknown_status_count,
+        duplicate_count=duplicate_count,
+        removed_count=removed_count,
     )
+
+
+def _count_rows(session: Session, service_slug: str, sync_id: str | None = None) -> int:
+    """업종의 저장된 행 수. `sync_id`를 주면 그 동기화가 쓴 행만 센다."""
+
+    statement = (
+        select(func.count())
+        .select_from(PlaceMaster)
+        .where(PlaceMaster.service_slug == service_slug)
+    )
+    if sync_id is not None:
+        statement = statement.where(PlaceMaster.last_sync_id == sync_id)
+    return int(session.scalar(statement) or 0)
+
+
+def _delete_unsynced_rows(session: Session, service_slug: str, sync_id: str) -> int:
+    """이번 전국 파일에 없던 행을 지운다. foreign key 설정에 기대지 않고 상세부터 지운다."""
+
+    unsynced = (
+        PlaceMaster.service_slug == service_slug,
+        PlaceMaster.last_sync_id.is_distinct_from(sync_id),
+    )
+    session.execute(
+        delete(PlaceDetail)
+        .where(PlaceDetail.place_id.in_(select(PlaceMaster.place_id).where(*unsynced)))
+        .execution_options(synchronize_session=False)
+    )
+    result = session.execute(
+        delete(PlaceMaster).where(*unsynced).execution_options(synchronize_session=False)
+    )
+    return int(cast(Any, result).rowcount)
 
 
 def iter_place_records(
@@ -778,7 +880,7 @@ def iter_place_records(
     statement = (
         select(PlaceMaster, PlaceDetail)
         .join(PlaceDetail, PlaceDetail.place_id == PlaceMaster.place_id, isouter=True)
-        .order_by(PlaceMaster.service_slug, PlaceMaster.mng_no)
+        .order_by(PlaceMaster.service_slug, PlaceMaster.mng_no, PlaceMaster.opn_authority_code)
     )
     if slugs:
         statement = statement.where(PlaceMaster.service_slug.in_(slugs))
@@ -890,6 +992,7 @@ def place_record_from_models(
     values: dict[str, Any] = {
         field_name: getattr(master, field_name) for field_name in _PLACE_RECORD_MASTER_FIELDS
     }
+    values["opn_authority_code"] = master.opn_authority_code or None
     data = dict(detail.specific_data if detail is not None else {})
     for field_name, data_key in _MASTER_FIELD_TO_PROMOTED_DATA_KEY.items():
         value = values.get(field_name)
@@ -911,7 +1014,13 @@ def create_sqlite_schema(engine: Engine, *, load_spatialite: bool = True) -> boo
 
     반환값은 현재 연결에서 SpatiaLite 확장을 사용할 수 있는지 여부입니다. 확장을
     로드하지 못해도 `geom_wkt`, `lat`, `lon` 컬럼과 일반 인덱스는 그대로 동작합니다.
+
+    기관 코드 없이 관리번호로만 행을 구분하던 옛 형식의 파일이면 `MoisStorageFormatError`입니다.
+    옛 파일은 이미 행이 덮여 있어 옮겨도 빠진 행이 돌아오지 않습니다. 파일을 지우고 다시 받으세요.
     """
+
+    if sqlite_storage_is_outdated(engine):
+        raise MoisStorageFormatError
 
     spatialite_enabled = False
     with engine.begin() as connection:
@@ -926,6 +1035,19 @@ def create_sqlite_schema(engine: Engine, *, load_spatialite: bool = True) -> boo
                 if spatialite_enabled:
                     _ensure_spatialite_geometry(connection)
     return spatialite_enabled
+
+
+def sqlite_storage_is_outdated(engine: Engine) -> bool:
+    """기관 코드 없이 관리번호로만 행을 구분하던 옛 형식의 저장 파일인지 봅니다."""
+
+    if engine.dialect.name != "sqlite":
+        return False
+    table_name = PlaceMaster.__tablename__
+    with engine.connect() as connection:
+        # `last_sync_id`는 기관 코드를 넣은 고유 제약과 같은 판에서 생겼다.
+        return _has_table(connection, table_name) and not _has_column(
+            connection, table_name, "last_sync_id"
+        )
 
 
 def load_spatialite_extension(connection: Connection) -> bool:
@@ -1080,7 +1202,7 @@ def upsert_place(
     *,
     commit: bool = False,
 ) -> uuid.UUID:
-    """단일 인허가 레코드를 `(service_slug, mng_no)` 기준으로 UPSERT합니다."""
+    """단일 인허가 레코드를 `(service_slug, 기관 코드, mng_no)` 기준으로 UPSERT합니다."""
 
     place = record if isinstance(record, PlaceRecord) else record_to_place_record(record)
     place_id = bulk_upsert_places(session, [place])[0]
@@ -1106,8 +1228,13 @@ def upsert_places(
 def bulk_upsert_places(
     session: Session,
     records: Iterable[LocalDataRecord | PlaceRecord],
+    *,
+    sync_id: str | None = None,
 ) -> list[uuid.UUID]:
-    """레코드 묶음을 SQLite UPSERT하고 `place_id` 목록을 반환합니다."""
+    """레코드 묶음을 SQLite UPSERT하고 `place_id` 목록을 반환합니다.
+
+    묶음 안에 같은 구분값이 여럿이면 뒤 행만 남아 반환 목록이 입력보다 짧습니다.
+    """
 
     places = [
         record if isinstance(record, PlaceRecord) else record_to_place_record(record)
@@ -1118,23 +1245,30 @@ def bulk_upsert_places(
         return []
 
     master_rows = [
-        place_master_values(place, place_id=_stable_place_id(place))
+        {
+            **place_master_values(place, place_id=_stable_place_id(place)),
+            "last_sync_id": sync_id,
+        }
         for place in deduped_places
     ]
     master_insert = sqlite_insert(cast(Any, PlaceMaster.__table__))
     master_statement = master_insert.on_conflict_do_update(
-        index_elements=[PlaceMaster.service_slug, PlaceMaster.mng_no],
+        index_elements=[
+            PlaceMaster.service_slug,
+            PlaceMaster.mng_no,
+            PlaceMaster.opn_authority_code,
+        ],
         set_=_excluded_update_values(
             master_insert,
             master_rows[0],
-            skip={"place_id", "service_slug", "mng_no", "created_at"},
+            skip={"place_id", "service_slug", "mng_no", "opn_authority_code", "created_at"},
         ),
     )
     session.execute(master_statement, master_rows)
     place_ids_by_key = _fetch_place_ids(session, deduped_places)
 
     detail_rows = [
-        place_detail_values(place, place_ids_by_key[(place.service_slug, place.mng_no or "")])
+        place_detail_values(place, place_ids_by_key[_place_key(place)])
         for place in deduped_places
     ]
     detail_insert = sqlite_insert(cast(Any, PlaceDetail.__table__))
@@ -1147,7 +1281,7 @@ def bulk_upsert_places(
         ),
     )
     session.execute(detail_statement, detail_rows)
-    return [place_ids_by_key[(place.service_slug, place.mng_no or "")] for place in deduped_places]
+    return [place_ids_by_key[_place_key(place)] for place in deduped_places]
 
 
 def _upsert_sync_log(
@@ -1198,22 +1332,34 @@ def _batched(
         yield batch
 
 
+def _place_key(place: PlaceRecord) -> tuple[str, str, str]:
+    """저장 행의 구분값. 관리번호는 기관 안에서만 고유한 업종이 많아 기관 코드를 함께 쓴다."""
+
+    return (place.service_slug, place.opn_authority_code or "", place.mng_no or "")
+
+
 def _stable_place_id(place: PlaceRecord) -> uuid.UUID:
-    return uuid.uuid5(PLACE_ID_NAMESPACE, f"{place.service_slug}\x1f{place.mng_no or ''}")
+    return uuid.uuid5(PLACE_ID_NAMESPACE, "\x1f".join(_place_key(place)))
 
 
 def _fetch_place_ids(
     session: Session,
     places: Sequence[PlaceRecord],
-) -> dict[tuple[str, str], uuid.UUID]:
-    keys = [(place.service_slug, place.mng_no or "") for place in places]
+) -> dict[tuple[str, str, str], uuid.UUID]:
+    key_columns = (
+        PlaceMaster.service_slug,
+        PlaceMaster.opn_authority_code,
+        PlaceMaster.mng_no,
+    )
     rows = session.execute(
-        select(PlaceMaster.service_slug, PlaceMaster.mng_no, PlaceMaster.place_id).where(
-            tuple_(PlaceMaster.service_slug, PlaceMaster.mng_no).in_(keys)
+        select(*key_columns, PlaceMaster.place_id).where(
+            tuple_(*key_columns).in_([_place_key(place) for place in places])
         )
     ).all()
     return {
-        (str(row.service_slug), str(row.mng_no)): cast(uuid.UUID, row.place_id)
+        (str(row.service_slug), str(row.opn_authority_code), str(row.mng_no)): cast(
+            uuid.UUID, row.place_id
+        )
         for row in rows
     }
 
@@ -1475,9 +1621,9 @@ def _add_dll_directory(path: Path) -> None:
 
 
 def _dedupe_places(places: Iterable[PlaceRecord]) -> list[PlaceRecord]:
-    deduped: dict[tuple[str, str], PlaceRecord] = {}
+    deduped: dict[tuple[str, str, str], PlaceRecord] = {}
     for place in places:
-        deduped[(place.service_slug, place.mng_no or "")] = place
+        deduped[_place_key(place)] = place
     return list(deduped.values())
 
 

@@ -10,7 +10,7 @@
 - `mois_batch_sync_log`는 파일/API 동기화 진행 상태와 증분 기준 시각을 저장하기 위한 로그 테이블입니다.
 - 좌표는 원본 EPSG:5174 `(x, y)`를 `source_x`, `source_y`에 보존하고, WGS84 `(lat, lon)`와 `geom_wkt`를 별도로 저장합니다.
 - SpatiaLite 확장을 로드할 수 있으면 `mois_place_master.geom` 컬럼과 공간 인덱스를 추가합니다.
-- UPSERT 기준은 `(service_slug, mng_no)`입니다. 원본 관리번호가 공백이면 DB 적재용으로만 `missing-mng-no-<sha256>` 대체 키를 만듭니다.
+- UPSERT 기준은 `(service_slug, opn_authority_code, mng_no)`입니다. 관리번호는 기관마다 겹치는 업종이 많습니다([DB 문서](database.md#행을-구분하는-값)). 원본 관리번호가 공백이면 DB 적재용으로만 `missing-mng-no-<sha256>` 대체 키를 만듭니다.
 
 ## ERD
 
@@ -94,13 +94,13 @@ erDiagram
 - 검색과 필터링에 필요한 공통 필드만 정규 칼럼으로 둡니다.
 - 원본 좌표와 변환 좌표를 모두 보존합니다.
 - 주소/코드 보강값은 원본에 항상 존재한다고 가정하지 않고 nullable 칼럼으로 둡니다.
-- 원천 식별자는 `service_slug`와 `mng_no`의 조합입니다.
+- 원천 식별자는 `service_slug`, `opn_authority_code`, `mng_no`의 조합입니다.
 
 주요 인덱스:
 
 | 이름 | 대상 |
 |---|---|
-| `uq_mois_place_master_source` | `(service_slug, mng_no)` |
+| `uq_mois_place_master_source` | `(service_slug, mng_no, opn_authority_code)` |
 | `ix_mois_place_master_status` | `(service_slug, status_code)` |
 | `ix_mois_place_master_detail_status` | `(service_slug, detail_status_code)` |
 | `ix_mois_place_master_authority` | `opn_authority_code` |

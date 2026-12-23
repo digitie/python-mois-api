@@ -59,11 +59,26 @@ $env:PROJ_LIB = "F:\dev\spatialite\bin"
 
 일부 원천 CSV에는 `관리번호(MNG_NO)`가 공백인 행이 실제로 존재합니다. 이 경우 `LocalDataRecord.management_number`는 `None`으로 보존하고, DB 적재용 `PlaceRecord.mng_no`에는 `missing-mng-no-<sha256>` 형식의 안정적인 대체 키를 생성합니다.
 
+### 행을 구분하는 값
+
+한 행은 `(service_slug, opn_authority_code, mng_no)`로 구분합니다. 관리번호는 전국에서 고유하지 않습니다. 2026-12-23 파일로 42개 업종을 세면 34개 업종은 기관(개방자치단체)마다 같은 관리번호를 씁니다. 기관 코드를 빼면 이 업종의 63,750행이 13,649행으로 줄고, 넣으면 모두 구분됩니다.
+
+- `opn_authority_code`는 구분값의 일부라 `NULL`이 아니라 빈 문자열로 저장합니다. `PlaceRecord`로 읽을 때는 `None`으로 돌려줍니다.
+- `sync_localdata_source_db()`는 읽은 행 수와 저장된 고유 행 수가 다르면 `MoisDuplicateRowError`로 실패합니다. 그 업종의 변경은 반영하지 않고 직전 행을 남기며, `mois_batch_sync_log`에 `failed`로 적습니다. 덮는 것을 허용하려면 `on_duplicate="count"`를 주고 결과의 `duplicate_count`를 확인합니다.
+- `org_code` 없이 받은 전국 파일에 더는 없는 행은 지웁니다(`removed_count`). 폐업한 곳은 파일에 상태로 남으므로 지워지지 않습니다. 기관 코드가 개편되어 옛 코드의 행이 사라진 경우 옛 행이 새 행과 함께 남지 않게 하기 위해서입니다.
+- 전국 파일의 고유 행 수가 직전에 저장한 수보다 1%(최소 2행)를 넘게 줄면 잘린 파일로 보고 `MoisRowCountDropError`로 실패합니다. 직전 행은 그대로 남습니다. 폐업한 곳도 파일에 남아 정상적인 파일은 거의 줄지 않고, 기관 개편은 코드만 바뀌어 전체 수가 같습니다. 정말 줄어든 것을 확인했으면 `max_shrink_ratio=1`로 다시 부릅니다. 처음 받는 업종은 견줄 행이 없으므로 행 수를 직접 확인합니다.
+- 위 두 오류에서 직전 행을 남기는 것은 `commit=True`(기본값)일 때입니다. `commit=False`면 호출자가 rollback해야 합니다.
+- 기관 코드는 바뀔 수 있습니다. 행정구역이나 담당 부서가 개편되면 같은 장소가 새 기관 코드로 나옵니다. 이 값을 자기 식별값으로 쓰는 앱은 그 경우를 따로 다뤄야 합니다.
+
+### 옛 형식의 파일
+
+관리번호만으로 구분하던 옛 파일은 `create_sqlite_schema()`가 `MoisStorageFormatError`로 거부합니다. 이미 덮인 행은 파일 안에 없어 옮겨도 돌아오지 않습니다. 파일(`-wal`, `-shm` 포함)을 지우고 원천 파일을 다시 받으세요. 미리 확인하려면 `sqlite_storage_is_outdated(engine)`을 씁니다. 반대로 옛 버전의 라이브러리는 새 형식 파일에 쓸 수 없습니다(SQLite 오류로 실패합니다).
+
 주요 인덱스:
 
 ```sql
 create unique index uq_mois_place_master_source
-    on mois_place_master (service_slug, mng_no);
+    on mois_place_master (service_slug, mng_no, opn_authority_code);
 
 create index ix_mois_place_master_lat_lon
     on mois_place_master (lat, lon);

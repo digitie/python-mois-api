@@ -133,7 +133,8 @@ aiosqlite 등 운영 의존성을 받지 않는다.
 [`docs/json-field-promotion.md`](json-field-promotion.md), 전체 구조는
 [`docs/travel-planner-architecture.md`](travel-planner-architecture.md)에 있다.
 
-UPSERT 키는 `(service_slug, MNG_NO)`이고, `MNG_NO`가 비어 있는 행은 `missing-mng-no-<sha256>`로 대체한다
+UPSERT 키는 `(service_slug, OPN_ATMY_GRP_CD, MNG_NO)`이고(2026-12-23에 기관 코드를 더함. 이유는
+[`docs/database.md`](database.md#행을-구분하는-값)), `MNG_NO`가 비어 있는 행은 `missing-mng-no-<sha256>`로 대체한다
 (`docs/repeated-mistakes.md`).
 
 ---
